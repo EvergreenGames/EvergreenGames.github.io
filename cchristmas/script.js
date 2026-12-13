@@ -69,7 +69,7 @@ var titles = {
         "not celeste by Kikoo\nMadeline X by Meep",
     ],
     "2026" : [
-        "???",
+        "Celeste Fall by superboi",
         "???",
         "???",
         "???",
