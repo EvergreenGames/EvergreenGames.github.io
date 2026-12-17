@@ -73,7 +73,7 @@ var titles = {
         "Caving 2 by Sheebeehs",
         "Puzzilmod by Aetherpixel\nCampfire by Sparky9d",
         "Please just celeste better by natodepotato",
-        "???",
+        "Rudimentary by Aetherpixel",
         "???",
         "???",
         "???",
