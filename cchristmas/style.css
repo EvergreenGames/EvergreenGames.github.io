@@ -99,3 +99,7 @@ button {
 button:hover {
     background-color: #ff77a8;
 }
+
+input {
+    color:#1d2b53;
+}

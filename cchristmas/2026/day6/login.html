@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>12 Days of CChristmas!</title>
+  <link href="../../style.css" rel="stylesheet" />
+</head>
+<body>
+
+    <img src="../../Header.png" style="width: 10%; image-rendering: pixelated;">
+
+    
+    <h1>12 Days of CChristmas!</h1>
+    <h3>Celeste Classic Mod Advent Calendar</h3>
+
+    <br>
+
+<h2>Username</h2>
+<input type="text">
+<h2>Password</h2>
+<input type="text">
+<br>
+<br>
+<button id="loginbutton" onclick="showLoginError()">Login</button>
+<h2 id="loginerror" style="color:red" hidden="true">Incorrect username or password!</h2>
+
+<script>
+function showLoginError() {
+    document.getElementById("loginerror").hidden = false
+}
+</script>
+
+</body>
+</html>
