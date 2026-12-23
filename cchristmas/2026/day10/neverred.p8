@@ -23,10 +23,10 @@ spawn_spd=vector(0,4)
 spawn_diving=true
 
 abilities={
-	jump=true,
+	jump=false,
 	walljump=false,
-	dash=true,
-	dive=true,
+	dash=false,
+	dive=false,
 	grapple=false,
 }
 
