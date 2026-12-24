@@ -80,7 +80,7 @@ var titles = {
         "Satellite Bay by Sparky9d",
         "Neverred: Director's Cut by petthepetra",
         "Petroglyphs by ooooggll and wisper",
-        "???",
+        "Thin Ice 3 by Meep\nTachyon by SlimeGuy6675",
     ]
 }
 
