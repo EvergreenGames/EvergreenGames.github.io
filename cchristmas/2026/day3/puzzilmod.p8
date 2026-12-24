@@ -1,1633 +1,1477 @@
 pico-8 cartridge // http://www.pico-8.com
 version 43
 __lua__
--- ~celeste~ pUZZILmOD
--- aETHERPIXEL | mATT tHORSON + nOEL bERRY
-
---[[mod changes:
-	- cosmetic changes
-		- tILES, mADELINE, ETC...
-		
-	- quick restart
-		- pRESS r TO QUICK RESTART.
-	
-	- next level requirement
-		- rEQUIRES 1 DASH TO PROGRESS.
-	
-	- dash retention
-		- fRUIT COLLECTION & BIG CHEST
-			 ADDS TO dcarry, WHICH HOLDS
-			 DASH COUNT. dEATH SETS THE
-			 PLAYER TO dcarry DASHES.
-		- dASHES ARE KEPT BETWEEN
-				LEVELS AND NOT REGAINED
-				UPON TOUCHING THE GROUND.
-				
-	- blue balloon
-		-	mAKES YOU JUMP ON COLLISION.
-]]
-
--- globals --
--------------
-
-poke(0x5f2d,1)//devkit
-room = { x=0, y=0 }
-objects = {}
-types = {}
-freeze=0
-shake=0
-will_restart=false
-delay_restart=0
-got_fruit={}
-has_dashed=false
-sfx_timer=0
-has_key=false
-pause_player=false
-flash_bg=false
-music_timer=0
-
-k_left=0
-k_right=1
-k_up=2
-k_down=3
-k_jump=4
-k_dash=5
-
--- entry point --
------------------
-
+-- puzzilmod
+-- bY aETHERPIXEL
+-- mADE WITH celestial 1.0
+local _g,_pal=_ENV,pal
 function _init()
-	dcarry=0
-	title_screen()
-end
-
-function title_screen()
-	got_fruit = {}
-	for i=0,29 do
-		add(got_fruit,false) end
-	frames=0
-	deaths=0
-	max_djump=0
-	start_game=false
-	start_game_flash=0
-	music(40,0,7)
-	
-	load_room(7,3)
-end
-
-function begin_game()
-	frames=0
-	seconds=0
-	minutes=0
-	start_game=false
-	music_timer=0
-	music(0,0,7)
-	load_room(0,0)
-end
-
-function level_index()
-	return room.x%8+room.y*8
-end
-
-function is_title()
-	return level_index()==31
-end
-
--- effects --
--------------
-
-clouds = {}
-for i=0,16 do
-	add(clouds,{
-		x=rnd(128),
-		y=rnd(128),
-		spd=1+rnd(4),
-		w=32+rnd(32)
-	})
-end
-
-particles = {}
-for i=0,24 do
-	add(particles,{
-		x=rnd(128),
-		y=rnd(128),
-		s=0+flr(rnd(5)/4),
-		spd=0.25+rnd(5),
-		off=rnd(1),
-		c=6+flr(0.5+rnd(1))
-	})
-end
-
-dead_particles = {}
-
--- player entity --
--------------------
-
-player = 
-{
-	init=function(this) 
-		this.p_jump=false
-		this.p_dash=false
-		this.grace=0
-		this.jbuffer=0
-		this.djump=dcarry>=max_djump and dcarry or max_djump
-		this.dash_time=0
-		this.dash_effect_time=0
-		this.dash_target={x=0,y=0}
-		this.dash_accel={x=0,y=0}
-		this.hitbox = {x=1,y=3,w=6,h=5}
-		this.spr_off=0
-		this.was_on_ground=false
-		create_hair(this)
-	end,
-	update=function(this)
-		if (stat(28,225)) kill_player(this)
-		if (pause_player) return
-		
-		local input = btn(k_right) and 1 or (btn(k_left) and -1 or 0)
-		
-		-- spikes collide
-		if spikes_at(this.x+this.hitbox.x,this.y+this.hitbox.y,this.hitbox.w,this.hitbox.h,this.spd.x,this.spd.y) then
-		 kill_player(this) end
-		 
-		-- bottom death
-		if this.y>128 then
-			kill_player(this) end
-
-		local on_ground=this.is_solid(0,1)
-		local on_ice=this.is_ice(0,1)
-		
-		-- smoke particles
-		if on_ground and not this.was_on_ground then
-		 init_object(smoke,this.x,this.y+4)
-		end
-
-		local jump = btn(k_jump) and not this.p_jump
-		this.p_jump = btn(k_jump)
-		if (jump) then
-			this.jbuffer=4
-		elseif this.jbuffer>0 then
-		 this.jbuffer-=1
-		end
-		
-		local dash = btn(k_dash) and not this.p_dash
-		this.p_dash = btn(k_dash)
-		
-		if on_ground then
-			this.grace=6
-			if this.djump<max_djump then
-			 psfx(54)
-			end
-		elseif this.grace > 0 then
-		 this.grace-=1
-		end
-
-		this.dash_effect_time -=1
-  if this.dash_time > 0 then
-   init_object(smoke,this.x,this.y)
-  	this.dash_time-=1
-  	this.spd.x=appr(this.spd.x,this.dash_target.x,this.dash_accel.x)
-  	this.spd.y=appr(this.spd.y,this.dash_target.y,this.dash_accel.y)  
-  else
-
-			-- move
-			local maxrun=1
-			local accel=0.6
-			local deccel=0.15
-			
-			if not on_ground then
-				accel=0.4
-			elseif on_ice then
-				accel=0.05
-				if input==(this.flip.x and -1 or 1) then
-					accel=0.05
-				end
-			end
-		
-			if abs(this.spd.x) > maxrun then
-		 	this.spd.x=appr(this.spd.x,sign(this.spd.x)*maxrun,deccel)
-			else
-				this.spd.x=appr(this.spd.x,input*maxrun,accel)
-			end
-			
-			--facing
-			if this.spd.x!=0 then
-				this.flip.x=(this.spd.x<0)
-			end
-
-			-- gravity
-			local maxfall=2
-			local gravity=0.21
-
-  	if abs(this.spd.y) <= 0.15 then
-   	gravity*=0.5
-			end
-		
-			-- wall slide
-			if input!=0 and this.is_solid(input,0) and not this.is_ice(input,0) then
-		 	maxfall=0.4
-		 	if rnd(10)<2 then
-		 		init_object(smoke,this.x+input*6,this.y)
-				end
-			end
-
-			if not on_ground then
-				this.spd.y=appr(this.spd.y,maxfall,gravity)
-			end
-
-			-- jump
-			if this.jbuffer>0 then
-		 	if this.grace>0 then
-		  	-- normal jump
-		  	psfx(1)
-		  	this.jbuffer=0
-		  	this.grace=0
-					this.spd.y=-2
-					init_object(smoke,this.x,this.y+4)
-				else
-					-- wall jump
-					local wall_dir=(this.is_solid(-3,0) and -1 or this.is_solid(3,0) and 1 or 0)
-					if wall_dir!=0 then
-			 		psfx(2)
-			 		this.jbuffer=0
-			 		this.spd.y=-2
-			 		this.spd.x=-wall_dir*(maxrun+1)
-			 		if not this.is_ice(wall_dir*3,0) then
-		 				init_object(smoke,this.x+wall_dir*6,this.y)
-						end
-					end
-				end
-			end
-		
-			-- dash
-			local d_full=5
-			local d_half=d_full*0.70710678118
-		
-			if this.djump>0 and dash then
-		 	init_object(smoke,this.x,this.y)
-		 	this.djump-=1		
-		 	this.dash_time=4
-		 	has_dashed=true
-		 	this.dash_effect_time=10
-		 	local v_input=(btn(k_up) and -1 or (btn(k_down) and 1 or 0))
-		 	if input!=0 then
-		  	if v_input!=0 then
-		   	this.spd.x=input*d_half
-		   	this.spd.y=v_input*d_half
-		  	else
-		   	this.spd.x=input*d_full
-		   	this.spd.y=0
-		  	end
-		 	elseif v_input!=0 then
-		 		this.spd.x=0
-		 		this.spd.y=v_input*d_full
-		 	else
-		 		this.spd.x=(this.flip.x and -1 or 1)
-		  	this.spd.y=0
-		 	end
-		 	
-		 	psfx(3)
-		 	freeze=2
-		 	shake=6
-		 	this.dash_target.x=2*sign(this.spd.x)
-		 	this.dash_target.y=2*sign(this.spd.y)
-		 	this.dash_accel.x=1.5
-		 	this.dash_accel.y=1.5
-		 	
-		 	if this.spd.y<0 then
-		 	 this.dash_target.y*=.75
-		 	end
-		 	
-		 	if this.spd.y!=0 then
-		 	 this.dash_accel.x*=0.70710678118
-		 	end
-		 	if this.spd.x!=0 then
-		 	 this.dash_accel.y*=0.70710678118
-		 	end	 	 
-			elseif dash and this.djump<=0 then
-			 psfx(9)
-			 init_object(smoke,this.x,this.y)
-			end
-		
-		end
-		
-		-- animation
-		this.spr_off+=0.25
-		if not on_ground then
-			if this.is_solid(input,0) then
-				this.spr=5
-			else
-				this.spr=3
-			end
-		elseif btn(k_down) then
-			this.spr=6
-		elseif btn(k_up) then
-			this.spr=7
-		elseif (this.spd.x==0) or (not btn(k_left) and not btn(k_right)) then
-			this.spr=1
+	cartdata"aethers_puzzilmod"--save data
+	poke(0x5f2d,1)--devkit
+	poke(0x5f5c,255)--no input repeat
+	poke(0x5f36,0x40)--no text scroll
+	--menu & cart setup
+	got_berries,room={},{dx=15,dy=15,pw=128,ph=128}
+	for i,n in pairs(split"ggtick,_rticks,rticks,_ticks,ticks,seconds,minutes,timescale,time_acum,sfx_timer,ui_timer,camrx,camry,camtx,camty,zoom_scale,target_zs,jbuffer,dbuffer,debug,do_epileptics,do_vfx,impact_frms,screenshake,bg_idx") do
+		_ENV[n]=split"0,0,0,0,0,0,0,1,0,256,0,0,0,0,0,1,1,0,0,0,true,true,0,0,1"[i]
+	end
+	menuitem(1,"set checkpoint",set_checkpoint)
+	menu_opt(2,"do_practice")
+	menu_opt(3,"do_vfx")
+	menu_opt(4,"do_epileptics")
+	menuitem(5,"reset progress",function()
+		if do_practice and roomid then
+			min_rticks[roomid]=nil
 		else
-			this.spr=1+flr(this.spr_off*1.5)%4
-		end
-		
-		-- next level
-		if this.y<-4 then
-		 if this.djump>=1 and level_index()<30 then
-		 	dcarry=this.djump
-		 	next_room()
-		 else
-		 	this.y=-4
-		 	this.spd.y=0
-		 end
-		end
-		-- was on the ground
-		this.was_on_ground=on_ground
-		
-	end, --<end update loop
-	
-	draw=function(this)
-	
-		-- clamp in screen
-		if this.x<-1 or this.x>121 then 
-			this.x=clamp(this.x,-1,121)
-			this.spd.x=0
-		end
-		
-		set_hair_color(this.djump)
-		draw_hair(this,this.flip.x and -1 or 1)
-		spr(this.spr,this.x,this.y,1,1,this.flip.x,this.flip.y)		
-		unset_hair_color()
-	end
-}
-
-psfx=function(num)
- if sfx_timer<=0 then
-  sfx(num)
- end
-end
-
-create_hair=function(obj)
-	obj.hair={}
-	for i=0,4 do
-		add(obj.hair,{x=obj.x,y=obj.y,size=max(1,min(2,3-i))})
-	end
-end
-
-set_hair_color=function(djump)
-	pal(8,(djump==1 and 8 or djump==2 and (frames%10>=5 and 7 or 11) or 12))
-end
-
-draw_hair=function(obj,facing)
-	local last={x=obj.x+4-facing,y=obj.y+3+tonum(btn(k_down))}
-	foreach(obj.hair,function(h)
-		h.x+=(last.x-h.x)/1.5
-		h.y+=(last.y+0.5-h.y)/1.5
-		circfill(h.x,h.y,h.size,8)
-		last=h
-	end)
-end
-
-unset_hair_color=function()
-	pal(8,8)
-end
-
-player_spawn = {
-	tile=1,
-	init=function(this)
-	 sfx(4)
-		this.spr=3
-		this.target= {x=this.x,y=this.y}
-		this.y=128
-		this.spd.y=-4
-		this.state=0
-		this.delay=0
-		this.solids=false
-		create_hair(this)
-	end,
-	update=function(this)
-		-- jumping up
-		if this.state==0 then
-			if this.y < this.target.y+16 then
-				this.state=1
-				this.delay=3
+			for i=0,5 do
+				dset(i,0)
 			end
-		-- falling
-		elseif this.state==1 then
-			this.spd.y+=0.5
-			if this.spd.y>0 and this.delay>0 then
-				this.spd.y=0
-				this.delay-=1
-			end
-			if this.spd.y>0 and this.y > this.target.y then
-				this.y=this.target.y
-				this.spd = {x=0,y=0}
-				this.state=2
-				this.delay=5
-				shake=5
-				init_object(smoke,this.x,this.y+4)
-				sfx(5)
-			end
-		-- landing
-		elseif this.state==2 then
-			this.delay-=1
-			this.spr=6
-			if this.delay<0 then
-				destroy_object(this)
-				init_object(player,this.x,this.y)
-			end
-		end
-	end,
-	draw=function(this)
-		set_hair_color(dcarry)
-		draw_hair(this,1)
-		spr(this.spr,this.x,this.y,1,1,this.flip.x,this.flip.y)
-		unset_hair_color()
-	end
-}
-add(types,player_spawn)
-
-spring = {
-	tile=18,
-	init=function(this)
-		this.hide_in=0
-		this.hide_for=0
-	end,
-	update=function(this)
-		if this.hide_for>0 then
-			this.hide_for-=1
-			if this.hide_for<=0 then
-				this.spr=18
-				this.delay=0
-			end
-		elseif this.spr==18 then
-			local hit = this.collide(player,0,0)
-			if hit ~=nil and hit.spd.y>=0 then
-				this.spr=19
-				hit.y=this.y-4
-				hit.spd.x*=0.2
-				hit.spd.y=-3
-				if (max_djump>=1) hit.djump=max_djump
-				this.delay=10
-				init_object(smoke,this.x,this.y)
-				
-				-- breakable below us
-				local below=this.collide(fall_floor,0,1)
-				if below~=nil then
-					break_fall_floor(below)
-				end
-				
-				psfx(8)
-			end
-		elseif this.delay>0 then
-			this.delay-=1
-			if this.delay<=0 then 
-				this.spr=18 
-			end
-		end
-		-- begin hiding
-		if this.hide_in>0 then
-			this.hide_in-=1
-			if this.hide_in<=0 then
-				this.hide_for=60
-				this.spr=0
-			end
-		end
-	end
-}
-add(types,spring)
-
-function break_spring(obj)
-	obj.hide_in=15
-end
-
-red_balloon = {
-	tile=22,
-	init=function(this) 
-		this.offset=rnd(1)
-		this.start=this.y
-		this.timer=0
-		this.hitbox={x=-1,y=-1,w=10,h=10}
-	end,
-	update=function(this) 
-		if this.spr==22 then
-			this.offset+=0.01
-			this.y=this.start+sin(this.offset)*2
-			local hit = this.collide(player,0,0)
-			if hit~=nil and hit.djump<max_djump+1 then
-				psfx(6)
-				init_object(smoke,this.x,this.y)
-				hit.djump+=1
-				this.spr=0
-				this.timer=60
-			end
-		elseif this.timer>0 then
-			this.timer-=1
-		else 
-		 psfx(7)
-		 init_object(smoke,this.x,this.y)
-			this.spr=22 
-		end
-	end,
-	draw=function(this)
-		if this.spr==22 then
-			spr(14+(this.offset*8)%2,this.x,this.y+6)
-			spr(this.spr,this.x,this.y)
-		end
-	end
-}
-add(types,red_balloon)
-
-blue_balloon = {
-	tile=13,
-	init=function(this) 
-		this.offset=rnd(1)
-		this.start=this.y
-		this.timer=0
-		this.hitbox={x=-1,y=-1,w=10,h=10}
-	end,
-	update=function(this) 
-		if this.spr==13 then
-			this.offset+=0.01
-			this.y=this.start+sin(this.offset)*2
-			local hit = this.collide(player,0,0)
-			if hit~=nil then
-				psfx(1)
-	  	hit.jbuffer=0
-	  	hit.grace=0
-				hit.spd.y=-2
-				init_object(smoke,hit.x,hit.y+4)
-				init_object(smoke,this.x,this.y)
-				this.spr=0
-				this.timer=60
-			end
-		elseif this.timer>0 then
-			this.timer-=1
-		else 
-		 psfx(7)
-		 init_object(smoke,this.x,this.y)
-			this.spr=13 
-		end
-	end,
-	draw=function(this)
-		if this.spr==13 then
-			spr(14+(this.offset*8)%2,this.x,this.y+6)
-			spr(this.spr,this.x,this.y)
-		end
-	end
-}
-add(types,blue_balloon)
-
-fall_floor = {
-	tile=23,
-	init=function(this)
-		this.state=0
-		this.solid=true
-	end,
-	update=function(this)
-		-- idling
-		if this.state == 0 then
-			if this.check(player,0,-1) or this.check(player,-1,0) or this.check(player,1,0) then
-				break_fall_floor(this)
-			end
-		-- shaking
-		elseif this.state==1 then
-			this.delay-=1
-			if this.delay<=0 then
-				this.state=2
-				this.delay=60--how long it hides for
-				this.collideable=false
-			end
-		-- invisible, waiting to reset
-		elseif this.state==2 then
-			this.delay-=1
-			if this.delay<=0 and not this.check(player,0,0) then
-				psfx(7)
-				this.state=0
-				this.collideable=true
-				init_object(smoke,this.x,this.y)
-			end
-		end
-	end,
-	draw=function(this)
-		if this.state!=2 then
-			if this.state!=1 then
-				spr(23,this.x,this.y)
-			else
-				spr(23+(15-this.delay)/5,this.x,this.y)
-			end
-		end
-	end
-}
-add(types,fall_floor)
-
-function break_fall_floor(obj)
- if obj.state==0 then
- 	psfx(15)
-		obj.state=1
-		obj.delay=15--how long until it falls
-		init_object(smoke,obj.x,obj.y)
-		local hit=obj.collide(spring,0,-1)
-		if hit~=nil then
-			break_spring(hit)
-		end
-	end
-end
-
-smoke={
-	init=function(this)
-		this.spr=29
-		this.spd.y=-0.1
-		this.spd.x=0.3+rnd(0.2)
-		this.x+=-1+rnd(2)
-		this.y+=-1+rnd(2)
-		this.flip.x=maybe()
-		this.flip.y=maybe()
-		this.solids=false
-	end,
-	update=function(this)
-		this.spr+=0.2
-		if this.spr>=32 then
-			destroy_object(this)
-		end
-	end
-}
-
-fruit={
-	tile=26,
-	if_not_fruit=true,
-	init=function(this) 
-		this.start=this.y
-		this.off=0
-	end,
-	update=function(this)
-	 local hit=this.collide(player,0,0)
-		if hit~=nil then
-		 hit.djump=max_djump+1
-		 dcarry=hit.djump
-			sfx_timer=20
-			sfx(13)
-			got_fruit[1+level_index()] = true
-			init_object(lifeup,this.x,this.y)
-			destroy_object(this)
-		end
-		this.off+=1
-		this.y=this.start+sin(this.off/40)*2.5
-	end
-}
-add(types,fruit)
-
-fly_fruit={
-	tile=28,
-	if_not_fruit=true,
-	init=function(this) 
-		this.start=this.y
-		this.fly=false
-		this.step=0.5
-		this.solids=false
-		this.sfx_delay=8
-	end,
-	update=function(this)
-		--fly away
-		if this.fly then
-		 if this.sfx_delay>0 then
-		  this.sfx_delay-=1
-		  if this.sfx_delay<=0 then
-		   sfx_timer=20
-		   sfx(14)
-		  end
-		 end
-			this.spd.y=appr(this.spd.y,-3.5,0.25)
-			if this.y<-16 then
-				destroy_object(this)
-			end
-		-- wait
-		else
-			if has_dashed then
-				this.fly=true
-			end
-			this.step+=0.05
-			this.spd.y=sin(this.step)*0.5
-		end
-		-- collect
-		local hit=this.collide(player,0,0)
-		if hit~=nil then
-		 hit.djump=max_djump+1
-		 dcarry=hit.djump
-			sfx_timer=20
-			sfx(13)
-			got_fruit[1+level_index()] = true
-			init_object(lifeup,this.x,this.y)
-			destroy_object(this)
-		end
-	end,
-	draw=function(this)
-		local off=0
-		if not this.fly then
-			local dir=sin(this.step)
-			if dir<0 then
-				off=1+max(0,sign(this.y-this.start))
-			end
-		else
-			off=(off+0.25)%3
-		end
-		spr(45+off,this.x-6,this.y-2,1,1,true,false)
-		spr(this.spr,this.x,this.y)
-		spr(45+off,this.x+6,this.y-2)
-	end
-}
-add(types,fly_fruit)
-
-lifeup = {
-	init=function(this)
-		this.spd.y=-0.25
-		this.duration=30
-		this.x-=2
-		this.y-=4
-		this.flash=0
-		this.solids=false
-	end,
-	update=function(this)
-		this.duration-=1
-		if this.duration<= 0 then
-			destroy_object(this)
-		end
-	end,
-	draw=function(this)
-		this.flash+=0.5
-
-		print("1000",this.x-2,this.y,7+this.flash%2)
-	end
-}
-
-fake_wall = {
-	tile=64,
-	if_not_fruit=true,
-	update=function(this)
-		this.hitbox={x=-1,y=-1,w=18,h=18}
-		local hit = this.collide(player,0,0)
-		if hit~=nil and hit.dash_effect_time>0 then
-			hit.spd.x=-sign(hit.spd.x)*1.5
-			hit.spd.y=-1.5
-			hit.dash_time=-1
-			sfx_timer=20
-			sfx(16)
-			destroy_object(this)
-			init_object(smoke,this.x,this.y)
-			init_object(smoke,this.x+8,this.y)
-			init_object(smoke,this.x,this.y+8)
-			init_object(smoke,this.x+8,this.y+8)
-			init_object(fruit,this.x+4,this.y+4)
-		end
-		this.hitbox={x=0,y=0,w=16,h=16}
-	end,
-	draw=function(this)
-		pal(9,12)
-		spr(64,this.x,this.y)
-		spr(80,this.x,this.y+8)
-		pal(13,12)
-		pal(9,13)
-		spr(80,this.x+8,this.y,1,1,true,true)
-		spr(64,this.x+8,this.y+8,1,1,true,true)
-		pal()
-	end
-}
-add(types,fake_wall)
-
-key={
-	tile=8,
-	if_not_fruit=true,
-	update=function(this)
-		local was=flr(this.spr)
-		this.spr=9+(sin(frames/30)+0.5)*1
-		local is=flr(this.spr)
-		if is==10 and is!=was then
-			this.flip.x=not this.flip.x
-		end
-		if this.check(player,0,0) then
-			sfx(23)
-			sfx_timer=10
-			destroy_object(this)
-			has_key=true
-		end
-	end
-}
-add(types,key)
-
-chest={
-	tile=20,
-	if_not_fruit=true,
-	init=function(this)
-		this.x-=4
-		this.start=this.x
-		this.timer=20
-	end,
-	update=function(this)
-		if has_key then
-			this.timer-=1
-			this.x=this.start-1+rnd(3)
-			if this.timer<=0 then
-			 sfx_timer=20
-			 sfx(16)
-				init_object(fruit,this.x,this.y-4)
-				destroy_object(this)
-			end
-		end
-	end
-}
-add(types,chest)
-
-platform={
-	init=function(this)
-		this.x-=4
-		this.solids=false
-		this.hitbox.w=16
-		this.last=this.x
-	end,
-	update=function(this)
-		this.spd.x=this.dir*0.65
-		if this.x<-16 then this.x=128
-		elseif this.x>128 then this.x=-16 end
-		if not this.check(player,0,0) then
-			local hit=this.collide(player,0,-1)
-			if hit~=nil then
-				hit.move_x(this.x-this.last,1)
-			end
-		end
-		this.last=this.x
-	end,
-	draw=function(this)
-		spr(11,this.x,this.y-1)
-		spr(12,this.x+8,this.y-1)
-	end
-}
-
-
-message={
-	tile=86,
-	last=0,
-	draw=function(this)
-		this.text="-~-puzzil mountain-~-##oNE DASH IS NECESSARY#TO ASCEND EACH FLOOR."
-		if this.check(player,4,0) then
-			if this.index<#this.text then
-			 this.index+=0.5
-				if this.index>=this.last+1 then
-				 this.last+=1
-				 sfx(35)
-				end
-			end
-			this.off={x=12,y=34}
-			for i=1,this.index do
-				if sub(this.text,i,i)~="#" then
-					print("\#7"..sub(this.text,i,i),this.off.x,this.off.y,0)
-					this.off.x+=5
-				else
-					this.off.x=12
-					this.off.y+=7
-				end
-			end
-		else
-			this.index=0
-			this.last=0
-		end
-	end
-}
-add(types,message)
-
-big_chest={
-	tile=96,
-	init=function(this)
-		this.state=0
-		this.hitbox.w=16
-	end,
-	draw=function(this)
-		if this.state==0 and max_djump!=1 then
-			local hit=this.collide(player,0,8)
-			if hit~=nil and hit.is_solid(0,1) then
-				music(-1,500,7)
-				sfx(37)
-				pause_player=true
-				hit.spd.x=0
-				hit.spd.y=0
-				this.state=1
-				init_object(smoke,this.x,this.y)
-				init_object(smoke,this.x+8,this.y)
-				this.timer=60
-				this.particles={}
-			end
-			spr(96,this.x,this.y)
-			spr(96,this.x+8,this.y,1,1,true)
-		elseif this.state==1 then
-			this.timer-=1
-		 shake=2
-		 flash_bg=true
-			if this.timer<=45 and count(this.particles)<50 then
-				add(this.particles,{
-					x=1+rnd(14),
-					y=0,
-					h=32+rnd(32),
-					spd=8+rnd(8)
-				})
-			end
-			if this.timer<0 then
-				this.state=2
-				this.particles={}
-				flash_bg=false
-				new_bg=true
-				init_object(orb,this.x+4,this.y+4)
-				pause_player=false
-			end
-			foreach(this.particles,function(p)
-				p.y+=p.spd
-				line(this.x+p.x,this.y+8-p.y,this.x+p.x,min(this.y+8-p.y+p.h,this.y+8),7)
-			end)
-		end
-		spr(112,this.x,this.y+8)
-		spr(112,this.x+8,this.y+8,1,1,true)
-	end
-}
-add(types,big_chest)
-
-orb={
-	init=function(this)
-		this.spd.y=-4
-		this.solids=false
-		this.particles={}
-	end,
-	draw=function(this)
-		this.spd.y=appr(this.spd.y,0,0.5)
-		local hit=this.collide(player,0,0)
-		if this.spd.y==0 and hit~=nil then
-		 music_timer=45
-			sfx(51)
-			freeze=10
-			shake=10
-			destroy_object(this)
-			max_djump=1
-			dcarry=1
-			hit.djump=1
-		end
-		
-		spr(102,this.x,this.y)
-		local off=frames/30
-		for i=0,7 do
-			circfill(this.x+4+cos(off+i/8)*8,this.y+4+sin(off+i/8)*8,1,7)
-		end
-	end
-}
-
-flag = {
-	tile=118,
-	init=function(this)
-		this.x+=5
-		this.score=0
-		this.show=false
-		for i=1,count(got_fruit) do
-			if got_fruit[i] then
-				this.score+=1
-			end
-		end
-	end,
-	draw=function(this)
-		this.spr=118+(frames/5)%3
-		spr(this.spr,this.x,this.y)
-		if this.show then
-			rectfill(32,2,96,31,0)
-			spr(26,55,6)
-			print("x"..this.score,64,9,7)
-			draw_time(49,16)
-			print("deaths:"..deaths,48,24,7)
-		elseif this.check(player,0,0) then
-			sfx(55)
-	  sfx_timer=30
-			this.show=true
-		end
-	end
-}
-add(types,flag)
-
-room_title = {
-	init=function(this)
-		this.delay=5
- end,
-	draw=function(this)
-		this.delay-=1
-		if this.delay<-30 then
-			destroy_object(this)
-		elseif this.delay<0 then
-			
-			rectfill(25,53,103,75,0)
-			rect(26,54,102,74,7)
-			print("---",31,64-2,13)
-			if room.x==6 and room.y==0 then
-				print("old site",48,62,7)
-			elseif level_index()==11 then
-				print("summit",52,62,7)
-			else
-				local level=(1+level_index())*100
-				print(level.." m",52+(level<1000 and 2 or 0),62,7)
-			end
-			print("---",86,64-2,13)
-			
-			draw_time(4,4)
-		end
-	end
-}
-
--- object functions --
------------------------
-
-function init_object(type,x,y)
-	if type.if_not_fruit~=nil and got_fruit[1+level_index()] then
-		return
-	end
-	local obj = {}
-	obj.type = type
-	obj.collideable=true
-	obj.solids=true
-
-	obj.spr = type.tile
-	obj.flip = {x=false,y=false}
-
-	obj.x = x
-	obj.y = y
-	obj.hitbox = { x=0,y=0,w=8,h=8 }
-
-	obj.spd = {x=0,y=0}
-	obj.rem = {x=0,y=0}
-
-	obj.is_solid=function(ox,oy)
-		if oy>0 and not obj.check(platform,ox,0) and obj.check(platform,ox,oy) then
-			return true
-		end
-		return solid_at(obj.x+obj.hitbox.x+ox,obj.y+obj.hitbox.y+oy,obj.hitbox.w,obj.hitbox.h)
-		 or obj.check(fall_floor,ox,oy)
-		 or obj.check(fake_wall,ox,oy)
-	end
-	
-	obj.is_ice=function(ox,oy)
-		return ice_at(obj.x+obj.hitbox.x+ox,obj.y+obj.hitbox.y+oy,obj.hitbox.w,obj.hitbox.h)
-	end
-	
-	obj.collide=function(type,ox,oy)
-		local other
-		for i=1,count(objects) do
-			other=objects[i]
-			if other ~=nil and other.type == type and other != obj and other.collideable and
-				other.x+other.hitbox.x+other.hitbox.w > obj.x+obj.hitbox.x+ox and 
-				other.y+other.hitbox.y+other.hitbox.h > obj.y+obj.hitbox.y+oy and
-				other.x+other.hitbox.x < obj.x+obj.hitbox.x+obj.hitbox.w+ox and 
-				other.y+other.hitbox.y < obj.y+obj.hitbox.y+obj.hitbox.h+oy then
-				return other
-			end
-		end
-		return nil
-	end
-	
-	obj.check=function(type,ox,oy)
-		return obj.collide(type,ox,oy) ~=nil
-	end
-	
-	obj.move=function(ox,oy)
-		local amount
-		-- [x] get move amount
- 	obj.rem.x += ox
-		amount = flr(obj.rem.x + 0.5)
-		obj.rem.x -= amount
-		obj.move_x(amount,0)
-		
-		-- [y] get move amount
-		obj.rem.y += oy
-		amount = flr(obj.rem.y + 0.5)
-		obj.rem.y -= amount
-		obj.move_y(amount)
-	end
-	
-	obj.move_x=function(amount,start)
-		if obj.solids then
-			local step = sign(amount)
-			for i=start,abs(amount) do
-				if not obj.is_solid(step,0) then
-					obj.x += step
-				else
-					obj.spd.x = 0
-					obj.rem.x = 0
-					break
-				end
-			end
-		else
-			obj.x += amount
-		end
-	end
-	
-	obj.move_y=function(amount)
-		if obj.solids then
-			local step = sign(amount)
-			for i=0,abs(amount) do
-	 		if not obj.is_solid(0,step) then
-					obj.y += step
-				else
-					obj.spd.y = 0
-					obj.rem.y = 0
-					break
-				end
-			end
-		else
-			obj.y += amount
-		end
-	end
-
-	add(objects,obj)
-	if obj.type.init~=nil then
-		obj.type.init(obj)
-	end
-	return obj
-end
-
-function destroy_object(obj)
-	del(objects,obj)
-end
-
-function kill_player(obj)
-	sfx_timer=12
-	sfx(0)
-	deaths+=1
-	shake=10
-	destroy_object(obj)
-	dead_particles={}
-	for dir=0,7 do
-		local angle=(dir/8)
-		add(dead_particles,{
-			x=obj.x+4,
-			y=obj.y+4,
-			t=10,
-			spd={
-				x=sin(angle)*3,
-				y=cos(angle)*3
-			}
-		})
-		restart_room()
-	end
-end
-
--- room functions --
---------------------
-
-function restart_room()
-	will_restart=true
-	delay_restart=15
-end
-
-function next_room()
-	-- music
- if room.x==0 and room.y==1 then
-  //initial music
-  music(30,500,7)
- elseif room.x==1 and room.y==1 then
-  //dash upgrade
-  music(20,500,7)
- elseif room.x==6 and room.y==3 then
-  //final challenge
-  music(10,500,7)
- elseif room.x==6 and room.y==3 then
-  //mountaintop
-  music(33,500,7)
- end
-
-	if room.x==7 then
-		load_room(0,room.y+1)
-	else
-		load_room(room.x+1,room.y)
-	end
-end
-
-function load_room(x,y)
-	has_dashed=false
-	has_key=false
-
-	--remove existing objects
-	foreach(objects,destroy_object)
-
-	--current room
-	room.x = x
-	room.y = y
-
-	-- entities
-	for tx=0,15 do
-		for ty=0,15 do
-			local tile = mget(room.x*16+tx,room.y*16+ty);
-			if tile==11 then
-				init_object(platform,tx*8,ty*8).dir=-1
-			elseif tile==12 then
-				init_object(platform,tx*8,ty*8).dir=1
-			else
-				foreach(types, 
-				function(type) 
-					if type.tile == tile then
-						init_object(type,tx*8,ty*8) 
-					end 
-				end)
-			end
-		end
-	end
-	
-	if not is_title() then
-		init_object(room_title,0,0)
-	end
-end
-
--- update function --
------------------------
-
-function _update()
-	frames=((frames+1)%30)
-	if frames==0 and level_index()<30 then
-		seconds=((seconds+1)%60)
-		if seconds==0 then
-			minutes+=1
-		end
-	end
-	
-	if music_timer>0 then
-	 music_timer-=1
-	 if music_timer<=0 then
-	  music(10,0,7)
-	 end
-	end
-	
-	if sfx_timer>0 then
-	 sfx_timer-=1
-	end
-	
-	-- cancel if freeze
-	if freeze>0 then freeze-=1 return end
-
-	-- screenshake
-	if shake>0 then
-		shake-=1
-		camera()
-		if shake>0 then
-			camera(-2+rnd(5),-2+rnd(5))
-		end
-	end
-	
-	-- restart (soon)
-	if will_restart and delay_restart>0 then
-		delay_restart-=1
-		if delay_restart<=0 then
-			will_restart=false
-			load_room(room.x,room.y)
-		end
-	end
-
-	-- update each object
-	foreach(objects,function(obj)
-		obj.move(obj.spd.x,obj.spd.y)
-		if obj.type.update~=nil then
-			obj.type.update(obj) 
 		end
 	end)
-	
-	-- start game
-	if is_title() then
-		if not start_game and (btn(k_jump) or btn(k_dash)) then
-			music(-1)
-			start_game_flash=50
-			start_game=true
-			sfx(38)
-		end
-		if start_game then
-			start_game_flash-=1
-			if start_game_flash<=-30 then
-				begin_game()
-			end
-		end
-	end
+	--title screen
+	music(unsplit"40,500,7")
+	create_vfx()
 end
 
--- drawing functions --
------------------------
-function _draw()
-	if freeze>0 then return end
-	
-	-- reset all palette values
-	pal()
-	
-	-- start game flash
-	if start_game then
-		local c=false
-		if start_game_flash>10 then
-			if frames%10<5 then
-				c=7
-			end
-		elseif start_game_flash>5 then
-			c=2
-		elseif start_game_flash>0 then
-			c=1
-		else 
-			c=0
-		end
-		if c then
-			pal(6,c)
-			pal(12,c)
-			pal(13,c)
-			pal(5,c)
-			pal(1,c)
-			pal(7,c)
-		end
-	end
+--[[custom controls]
+	- oNLY SUPPORTS a-z INPUTS.
+	- nUMBERS ARE BUTTONS, STRINGS ARE KEYBOARD CHARS.]]
+keyprs,lastprs,ctrls={},{},{
+	["⬆️"]=⬆️,
+	["⬇️"]=⬇️,
+	["⬅️"]=⬅️,
+	["➡️"]=➡️,
+	["🅾️"]=🅾️,
+	["❎"]=❎,
+	look="s",
+	kill="r",
+	checkpoint="f",
+	debug="d",
+	frwd="e",
+	bkwd="q"
+}
 
-	-- clear screen
-	local bg_col = 0
-	if flash_bg then
-		bg_col = frames/5
-	elseif new_bg~=nil then
-		bg_col=2
-	end
-	rectfill(0,0,128,128,bg_col)
-
-	-- clouds
-	if not is_title() then
-		foreach(clouds, function(c)
-			c.x += c.spd
-			rectfill(c.x,c.y,c.x+c.w,c.y+4+(1-c.w/64)*12,new_bg~=nil and 14 or 1)
-			if c.x > 128 then
-				c.x = -c.w
-				c.y=rnd(128-8)
-			end
-		end)
-	end
-
-	-- draw bg terrain
-	map(room.x * 16,room.y * 16,0,0,16,16,4)
-
-	-- platforms/big chest
-	foreach(objects, function(o)
-		if o.type==platform or o.type==big_chest then
-			draw_object(o)
-		end
-	end)
-
-	-- draw terrain
-	local off=is_title() and -4 or 0
-	map(room.x*16,room.y * 16,off,0,16,16,is_title() and 128 or 2)
-	
-	-- draw objects
-	foreach(objects, function(o)
-		if o.type~=platform and o.type~=big_chest then
-			draw_object(o)
-		end
-	end)
-	
-	-- draw fg terrain
-	map(room.x * 16,room.y * 16,0,0,16,16,8)
-	
-	-- particles
-	foreach(particles, function(p)
-		p.x += p.spd
-		p.y += sin(p.off)
-		p.off+= min(0.05,p.spd/32)
-		rectfill(p.x,p.y,p.x+p.s,p.y+p.s,p.c)
-		if p.x>128+4 then 
-			p.x=-4
-			p.y=rnd(128)
-		end
-	end)
-	
-	-- dead particles
-	foreach(dead_particles, function(p)
-		p.x += p.spd.x
-		p.y += p.spd.y
-		p.t -=1
-		if p.t <= 0 then del(dead_particles,p) end
-		rectfill(p.x-p.t/5,p.y-p.t/5,p.x+p.t/5,p.y+p.t/5,14+p.t%2)
-	end)
-	
-	-- draw outside of the screen for screenshake
-	rectfill(-5,-5,-1,133,0)
-	rectfill(-5,-5,133,-1,0)
-	rectfill(-5,128,133,133,0)
-	rectfill(128,-5,133,133,0)
-	
-	-- credits
-	if is_title() then
-		print("x+c",58,72,5)
-		print("- mATT tHORSON -",32,97)
-		print("- nOEL bERRY -",36,104,5)
-		print("- aETHERPIXEL -",34,90)
-	end
-	
-	if level_index()==30 then
-		local p
-		for i=1,count(objects) do
-			if objects[i].type==player then
-				p = objects[i]
-				break
-			end
-		end
-		if p~=nil then
-			local diff=min(24,40-abs(p.x+4-64))
-			rectfill(0,0,diff,128,0)
-			rectfill(128-diff,0,128,128,0)
-		end
-	end
-
-end
- 
-function draw_object(obj)
-
-	if obj.type.draw ~=nil then
-		obj.type.draw(obj)
-	elseif obj.spr > 0 then
-		spr(obj.spr,obj.x,obj.y,1,1,obj.flip.x,obj.flip.y)
-	end
-
+function key(name)
+	return keyprs[name]
 end
 
-function draw_time(x,y)
-
-	local s=seconds
-	local m=minutes%60
-	local h=flr(minutes/60)
-	
-	rectfill(x,y,x+32,y+6,0)
-	print((h<10 and "0"..h or h)..":"..(m<10 and "0"..m or m)..":"..(s<10 and "0"..s or s),x+1,y+1,7)
-
+function keyp(name)
+	return keyprs[name] and not lastprs[name]
 end
 
--- helper functions --
-----------------------
-
-function clamp(val,a,b)
-	return max(a, min(b, val))
-end
-
-function appr(val,target,amount)
- return val > target 
- 	and max(val - amount, target) 
- 	or min(val + amount, target)
+--utility functions
+function appr(v,tval,amount)
+	return v>tval
+		and max(v-amount,tval)
+		or min(v+amount,tval)
 end
 
 function sign(v)
-	return v>0 and 1 or
-								v<0 and -1 or 0
+	return v!=0 and sgn(v) or 0 
 end
 
-function maybe()
-	return rnd(1)<0.5
+function tbl_copy(t)
+	if type(t)!="table" then
+		return t
+	end
+	local tbl={}
+	for a,b in pairs(t) do
+		tbl[a]=a=="type" and b or tbl_copy(b)
+	end
+	return setmetatable(tbl,getmetatable(t))
 end
 
-function solid_at(x,y,w,h)
- return tile_flag_at(x,y,w,h,0)
+function unsplit(data,s)
+	return unpack(split(data,s))
 end
 
-function ice_at(x,y,w,h)
- return tile_flag_at(x,y,w,h,4)
+--misc functions
+function create_vfx()
+	wind_parts,clouds={},{}
+	for i=0,15 do
+		add(wind_parts,{x=rnd(room.dx<<3),y=rnd(room.dy<<3),xv=0,yv=0,clr=6+rnd"2"})
+		add(clouds,{x=rnd(room.pw),y=rnd(room.ph),xv=1+rnd"2",dx=31+rnd"32"})
+	end
 end
 
-function tile_flag_at(x,y,w,h,flag)
- for i=max(0,flr(x/8)),min(15,(x+w-1)/8) do
- 	for j=max(0,flr(y/8)),min(15,(y+h-1)/8) do
- 		if fget(tile_at(i,j),flag) then
- 			return true
- 		end
- 	end
- end
-	return false
+function dg(i,v)
+	return dget(i)!=0 and dget(i) or (v or 0)
 end
 
-function tile_at(x,y)
- return mget(room.x * 16 + x, room.y * 16 + y)
+function menu_opt(i,n)
+	menuitem(i,sub(n,4)..": "..(_ENV[n] and "on" or "off"),function()
+		_ENV[n]=not _ENV[n]
+		menu_opt(i,n)
+	end)
 end
 
-function spikes_at(x,y,w,h,xspd,yspd)
- for i=max(0,flr(x/8)),min(15,(x+w-1)/8) do
- 	for j=max(0,flr(y/8)),min(15,(y+h-1)/8) do
- 	 local tile=tile_at(i,j)
- 	 if tile==17 and ((y+h-1)%8>=6 or y+h==j*8+8) and yspd>=0 then
- 	  return true
- 	 elseif tile==27 and y%8<=2 and yspd<=0 then
- 	  return true
- 		elseif tile==43 and x%8<=2 and xspd<=0 then
- 		 return true
- 		elseif tile==59 and ((x+w-1)%8>=6 or x+w==i*8+8) and xspd>=0 then
- 		 return true
- 		end
- 	end
- end
-	return false
+function psfx(num,dur)
+	if (sfx_timer==0) sfx(num) sfx_timer=dur or 4
 end
+
+function set_checkpoint()
+	if (plr) _ticks,_rticks,chkp=ticks,rticks,tbl_copy(obj)
+end
+-->8
+-- [update loop]
+
+function _update()
+	--get controls & player input
+	for name,inp in pairs(ctrls) do
+		lastprs[name]=keyprs[name]
+		keyprs[name]=type(inp)=="number" and btn(inp) or stat(28,ord(inp)-93)
+	end
+	--axis & buffers
+	h_inp,v_inp,jbuffer,dbuffer=tonum(key"➡️")-tonum(key"⬅️"),tonum(key"⬇️")-tonum(key"⬆️"),keyp"🅾️" and 4 or max(jbuffer-1),keyp"❎" and 4 or max(dbuffer-1)
+	if (keyp"debug") debug+=1 debug%=3
+	if (keyp"checkpoint") set_checkpoint()
+	if keyp"kill" and roomid then
+		--remove entry data
+		pause_plr=false
+		if plr then
+			kill_plr()
+		else
+			--reset checkpoint & reload room
+			_g._ticks,_g._rticks,chkp,plr_entrydata=0,0
+			load_room(roomid,true)
+		end
+	end
+	--move rooms | practice mode
+	if roomid and do_practice then
+		local dir=tonum(keyp"frwd",true)-tonum(keyp"bkwd")
+		if (dir!=0) load_room(((roomid+dir-1)%#room_data)+1,true)
+	end
+	--timescale & impact frames
+	if (impact_frms>=1) impact_frms-=1 return
+	time_acum+=timescale
+	while time_acum>=1 do
+		time_acum-=1
+		--timer
+		ticks+=1
+		if do_timer then
+			ggtick=ticks
+			if ticks%30==0 then
+				seconds+=1
+				minutes+=seconds\60
+				seconds%=60
+			end
+		end
+		--variable counters
+		ui_timer,sfx_timer=max(ui_timer-1),max(sfx_timer-1)
+		zoom_scale+=target_zs-zoom_scale>>3
+		--update objects
+		for _ENV in all(obj) do
+			(type.update or stat)(_ENV)
+		end
+		--camera
+		local dz=zoom_scale-1<<7
+		if (key"look") camtx,camty=mid(-dz,camtx,dz+room.pw-128)+h_inp*32*zoom_scale,mid(-dz,camty,dz+room.ph-128)+v_inp*32*zoom_scale
+		camrx+=camtx-camrx>>3
+		camry+=camty-camry>>3
+		camx,camy=mid(camrx,room.pw-128),mid(camry,room.ph-128)
+		--title screen
+		if title_fade then
+			title_fade=max(title_fade-1)
+			if title_fade==1 then
+				--load save data
+				for i,n in pairs(split"max_dashes,ticks,seconds,minutes,deaths") do
+					_ENV[n]=dg(i)
+				end
+				music"0"
+				do_timer,dcarry=true,0
+				load_room(dg(0,1))
+			end
+		elseif jbuffer|dbuffer!=0 then
+			title_fade=51
+			music"-1"
+			sfx"38"
+		end
+	end
+end
+-->8
+-- [draw loop]
+
+function _draw()
+	cls""
+	--title screen
+	if title_fade!=0 then
+		if title_fade then
+			for i=1,15 do
+				pal(i,title_fade<=10 and ceil(title_fade*.2) or ticks%10<5 and 7 or i)
+			end
+		end
+		--credits
+		map(unsplit"1,1,36,32,7,4,128")
+		sfx_timer*=.75//temp variable
+		?"🅾️/❎\r\*3\-0\+dp\f6\^horiginal game by\r\+in\^h\fdmADDY tHORSON & nOEL bERRY\r\+ip\^h\fcmod by\r\+in\^h\fdaETHERPIXEL",54+sfx_timer,67,13
+	else
+	--not title screen
+		cls(split"0,2"[bg_idx] or ticks*.2)
+		--camera
+		screenshake=max(screenshake-1)
+		local s=do_epileptics and screenshake or 0
+		local cx,cy=camx+rnd(s)-s*.5,camy+rnd(s)-s*.5
+		camera(cx,cy)
+		--clouds update & draw
+		if do_vfx then
+			color(split"1,14"[bg_idx] or 2)
+			for _ENV in all(clouds) do
+				x+=xv*_g.timescale
+				if x>=_g.room.pw then
+					x,y=-dx,_g.rnd(_g.room.ph)
+				end
+				rectfill(x,y,x+dx,y+8)
+			end
+		end
+		--outline
+		if do_outlines then
+			pal(split"0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0")
+			pal=stat
+			for _,d in pairs(split"-1 0,1 0,0 -1,0 1") do
+				local dx,dy=unsplit(d," ")
+				camera(cx+dx,cy+dy)
+				draw_map"6"
+				for _,_ENV in pairs(obj) do
+					(type.draw or stat)(_ENV)
+				end
+			end
+			pal=_pal
+			pal""
+			camera(cx,cy)
+		end
+		--room border draw
+		local dx,dy=room.pw-1,room.ph-1
+		color(split"2,14"[bg_idx or 1])
+		for i=1,16,4 do
+			if (room_exits[roomid][(i+3)\4]==0) line(unpack({0,0,dx,0,0,dy,dx,dy,0,0,0,dy,dx,0,dx,dy},i,i+3))
+		end
+		--background
+		draw_map"4"
+		draw_obj"0"
+		--foreground
+		draw_map"2"
+		draw_obj"1"
+		draw_obj"2"
+	end
+	--wind overlay
+	if do_vfx then
+		for _ENV in all(wind_parts) do
+			xv+=sin(_g.ticks*.01)+_g.rnd"2"-1-xv>>3
+			yv+=.25-yv>>3
+			x+=xv
+			y+=yv
+			x%=_g.room.pw
+			y%=_g.room.ph
+			line(x,y,x-xv,y-yv,clr)
+		end
+	end
+	--hitboxes
+	if debug!=0 then
+		for _ENV in all(obj) do
+			if hitbox then
+				local dx,dy=x+hitbox[1],y+hitbox[2]
+				rect(dx,dy,dx+hitbox[3],dy+hitbox[4],hitbox[5])
+			end
+		end
+	end
+	--zoom
+	if (zoom_scale!=1) zoom()
+	--ui
+	camera()
+	if ui_timer!=0 then
+		--timer & ui outline
+		draw_timer(3,3)
+		rectfill(unsplit"2,9,8,20,0")
+		--icons & text
+		?"\#0"..deaths.."\n"..#got_berries,unsplit"9,9,7"
+		sspr(unsplit"85,0,5,5,3,9,5,5")
+		sspr(unsplit"90,0,5,5,3,15,5,5")
+		--title
+		local title=room.title!=0 and room.title or ""
+		local dx=?title,0,-64
+		?"\#0"..title,65-dx*.5,61,6
+	end
+	--practice mode ui
+	if roomid and do_practice then
+		hud_x,hud_y=ui_timer!=0 and 48 or 2,2
+		for m in all(hud_top) do
+			prac_modules[m]:draw()
+			hud_x+=prac_modules[m].width
+		end
+		hud_x,hud_y=2,113
+		for m in all(hud_bottom) do
+			prac_modules[m]:draw()
+			hud_x+=prac_modules[m].width
+		end
+	end
+	--debug
+	if debug==2 then
+		?"\#0mem: "..0.048828*stat"0".."%",1,1,8
+		?"\#0cpu: "..100*stat"1".."%"
+	end
+end
+
+--draw functions
+function draw_obj(_layer)
+	for _ENV in all(obj) do
+		(layer==_layer and type.draw or stat)(_ENV)
+	end
+end
+
+function draw_map(layer)
+	map(room.x,room.y,0,0,room.dx+1,room.dy+1,layer)
+end
+
+function draw_timer(x,y)
+	?"\#0\f7"..two_digit_string(minutes\60)..":"..two_digit_string(minutes%60)..":"..two_digit_string(seconds).."."..two_digit_string(ggtick%30*10/3&-1),x,y
+end
+
+function two_digit_string(val)
+	return sub("0"..val,-2)
+end
+
+function zoom()
+	local m=flr(64/zoom_scale+.5)
+	local lo,w=64-m,m<<1
+	camera()
+	palt"0"
+	poke(0x5f54,0x60)
+	sspr(mid(lo+flr(camrx-camx),128-w),mid(lo+flr(camry-camy),128-w),w,w,0,0,128,128)
+	poke(0x5f54,0)
+	pal()
+end
+-->8
+-- [player class]
+
+player={
+	init=function(_ENV)
+		if checkpoint then
+			--load from checkpoint
+			for i,v in pairs(tbl_copy(checkpoint)) do
+				_ENV[i]=v
+			end
+		else
+			--generate vars
+			hitbox,dashes,xv,yv,dash_frms,dash_effect,coy_frms=split"1,3,5,4,7",max(max_dashes,dcarry),unsplit"0,0,0,0,0,0,0"
+			create_hair(_ENV)
+		end
+		_g.plr,_g.jbuffer,_g.dbuffer=_ENV,key"🅾️" and 4 or jbuffer,key"❎" and 4 or dbuffer
+	end,
+	update=function(_ENV)
+		--movement & hair
+		move_obj(_ENV,xv,yv)
+		update_hair(_ENV)
+		if (pause_plr) return
+		--spike death
+		local tx,ty=x+hitbox[1],y+hitbox[2]
+		local dx,dy=tx+hitbox[3],ty+hitbox[4]
+		local hits={[79]=dy%8>=6 and yv>=0,[95]=ty%8<=2 and yv<=0,[111]=dx%8>=6 and xv>=0,[127]=tx%8<=2 and xv<=0}
+		for ty=max(ty\8),min(room.dy,dy\8) do
+			for tx=max(tx\8),min(room.dx,dx\8) do
+				if (hits[tile_at(tx,ty)]) kill_plr() return
+			end
+		end
+		--bottom death
+		if (y>edge_val"dy"+6) kill_plr() return
+		--hazard death
+		for _ENV in all(hazards) do
+			if (pcol(_ENV)) kill_plr() return
+		end
+		--grace/dash refresh & anims | tsp = torso, lsp = legs
+		coy_frms=max(coy_frms-1)
+		local grounded=get_grounded(_ENV)
+		if grounded then
+			coy_frms,tsp,lsp=6,2-v_inp,abs(xv)<=.25 and (v_inp==-1 and 8 or 5) or 6+ticks\2%4
+			if (not was_grounded) init_smoke(_ENV)
+		else
+			x+=h_inp
+			if tflag(_ENV,unsplit"0,0,0") or scol(_ENV) then
+				--wallslide
+				tsp,lsp=0,4
+			else
+				--falling look dir
+				tsp,lsp=yv>=.25 and 1 or yv<=-.25 and 3 or 2,6
+			end
+			x-=h_inp
+		end
+		--dashing
+		dash_effect-=1
+		if dash_frms>=1 then
+			dash_frms-=1
+			xv,yv=appr(xv,h_dtarget,h_dashaccel),appr(yv,v_dtarget,v_dashaccel)
+			init_smoke(_ENV)
+		else
+		--not dashing
+			--accel/decel
+			xv=abs(xv)<=1 and appr(xv,key"look" and 0 or h_inp,not grounded and .4 or tflag(_ENV,unsplit"0,1,4") and .05 or .6) or appr(xv,sign(xv),.15)
+			--gravity
+			local maxfall,gravity=2,abs(yv)<=.15 and .105 or .21
+			if not grounded then
+				--wallslide
+				if h_inp!=0 then
+					x+=h_inp
+					if tflag(_ENV,unsplit"0,0,0") and not tflag(_ENV,unsplit"0,0,4") or scol(_ENV) then
+						maxfall=.4
+						if (ticks%4==0) init_smoke(_ENV,h_inp*5)
+					end
+					x-=h_inp
+				end
+				--apply gravity
+				yv=appr(yv,maxfall,gravity)
+			end
+			--jump
+			if jbuffer>0 then
+				if coy_frms>0 then
+					--normal jump
+					psfx"1"
+					init_smoke(_ENV,0,4)
+					yv,_g.jbuffer,coy_frms=unsplit"-2,0,0"
+				else
+					--wall jump
+					x-=3
+					local wall_dir=(tflag(_ENV,0,0,0) or scol(_ENV)) and 1
+					x+=6
+					wall_dir=wall_dir or (tflag(_ENV,0,0,0) or scol(_ENV)) and -1
+					x-=3
+					if wall_dir then
+						psfx"2"
+						init_smoke(_ENV,wall_dir*-6)
+						xv,yv,_g.jbuffer,coy_frms=wall_dir<<1,unsplit"-2,0,0"
+					end
+				end
+			end
+			--dash
+			if not nodash and dbuffer!=0 then
+				if dashes>=1 then
+					--successful dash
+					psfx"3"
+					_g.screenshake,_g.impact_frms,_g.dbuffer,dash_frms,dash_effect,h_dashaccel,v_dashaccel=unsplit"4,2,0,4,10,1.5,1.5"
+					dashes-=1
+					init_smoke(_ENV)
+					local m=h_inp*v_inp==0 and 5 or 3.5355339059
+					xv,yv=h_inp|v_inp==0 and (xflip and -1 or 1) or h_inp*m,v_inp*m
+					h_dtarget,v_dtarget=sign(xv)<<1,sign(yv)<<1
+					--dash decel
+					if (yv<0) v_dtarget*=.75
+					if (yv!=0) h_dashaccel*=.70710678118
+					if (xv!=0) v_dashaccel*=.70710678118
+				else
+					--failed dash
+					if (ticks%4==0) psfx"9" init_smoke(_ENV)
+				end
+			end
+		end
+		--room borders & transitions | for non-connected rooms, disable the corresponding lines
+		local exits,l,r,last=room_exits[roomid],-hitbox[1],edge_val"dx",room.y
+		local exit=exits[x>63 and 4 or 3]
+		--horizontal
+		if exit!=0 and (x<l or x>r) then
+			load_room(exit)
+			if plr and connected_rooms then
+				--keep parity
+				x=x>63 and l+(x-l)%2 or edge_val"dx"-(edge_val"dx"-x)%2
+				--adjust ypos
+				y+=last-room.y<<3
+				transition()
+			else
+				_g.plr=nil return
+			end
+		end
+		--vertical
+		exits=room_exits[roomid]
+		local u,d,last,exit=-1-hitbox[2],edge_val"dy"-1,room.x,exits[y>63 and 2 or 1]
+		if exit!=0 and dashes!=0 and (y<u or y>d) then
+			dcarry=dashes
+			load_room(exit)
+			if plr and connected_rooms then
+				--keep parity
+				if y>63 then
+					y=u+(y-u)%2
+				else
+					d=edge_val"dy"-1
+					y,yv=d-(d-y)%2,min(yv,-2)
+				end
+				--adjust xpos
+				x+=last-room.x<<3
+				transition()
+			else
+				_g.plr=nil return
+			end
+		end
+		if ((exit==0 or dashes==0) and y<u+1) y,yv=u+1,0
+		--camera, flip, & smoke
+		_g.camtx,_g.camty=x-59,y-59
+		if key"look" and h_inp!=0 then
+			xflip=h_inp==-1
+		elseif xv!=0 then 
+			xflip=xv<0
+		end
+		was_grounded=grounded
+	end,
+	draw=function(_ENV)
+		--keep x on-screen
+		local exits=room_exits[roomid]
+		local cx=mid(-min(exits[3],1)-hitbox[1],x,edge_val"dx"+min(exits[4],1))
+		if (cx!=x) x,xv=cx,0
+		--draw hair
+		set_hairpal(nodash and 0 or dashes,true)
+		draw_hair(_ENV)
+		--draw player
+		spr(tsp,x,y,1,1,xflip)
+		spr(lsp,x,y,1,1,xflip)
+		pal()
+	end
+}
+
+--hair functions
+function create_hair(_ENV)
+	hair={}
+	for i=0,5 do
+		add(hair,{x=x,y=y})
+	end
+end
+
+function draw_hair(_ENV)
+	for i,_ENV in ipairs(hair) do
+		local s=mid(1,4-i,2)
+		circfill(x,y,s,s==2 and 8 or 2)
+	end
+end
+
+function set_hairpal(dashes,flash)
+	if dashes==0 then
+		pal(split"1,13,3,4,5,6,7,12,9,10,11,12,13,14,15")
+	elseif dashes>=2 then
+		local hairflash=do_epileptics and flash and ticks%12>=6
+		pal(8,hairflash and 9 or 14)
+		pal(2,hairflash and 14 or 13)
+	end
+end
+
+function update_hair(_ENV)
+	local last={x=x+(xflip and 5 or 3),y=y+3}
+	for i,_ENV in ipairs(hair) do
+		x+=(last.x-x)*.6
+		y+=(last.y-y+.5)*.6
+		last=_ENV
+	end
+end
+
+function edge_val(axis)
+	local off=tonum(axis=="dx")
+	return (room[axis]+1<<3)-plr.hitbox[1+off]-plr.hitbox[3+off]
+end
+
+function get_grounded(_ENV)
+	y+=1
+	local grounded=tflag(_ENV,0,0,0) or bottom(_ENV)%8==0 and tflag(_ENV,0,hitbox[4],3) or scol(_ENV)
+	y-=1
+	return grounded
+end
+
+function kill_plr()
+	del_obj(plr)
+	init_obj(plr_death,plr.x,plr.y)
+end
+
+function transition()
+	create_hair(plr)
+	camtx,camty=plr.x-59,plr.y-59
+	camrx,camry,plr_entrydata=camtx,camty,tbl_copy(plr)
+end
+-->8
+-- [objects]
+
+--collectibles
+berry={
+	init=function(_ENV)
+		--delete self if collected
+		berry_id=roomid..x..y
+		collected,hitbox,base_y,yv,t=got_berries[berry_id],split"0,0,7,7,11",y,0,0
+	end,
+	update=function(_ENV)
+		move_on_axis(_ENV,"y",yv,1,true)
+		if (y<-16) del_obj(_ENV) return
+		if pcol(_ENV) then
+			if not collected then
+				got_berries[berry_id]=true
+				add(got_berries,"")
+			end
+			sfx"13"
+			plr.dashes=max(plr.dashes,max_dashes+1)
+			init_obj(lifeup,plr.x-4,plr.y-4,"2",collected)
+			del_obj(_ENV)
+		end
+		--float
+		t+=.025
+		if tile==35 then
+			yv=flee and appr(yv,-3.5,.25) or sin(t<<1)>>1
+			if (not flee and plr and plr.dash_frms!=0) flee=true sfx"14"
+			sp=yv>0 and 16 or 17
+		else
+			local last_y=y
+			y=base_y+sin(t)*2.5
+			sp=last_y<y and 16 or 17
+		end
+	end,
+	draw=function(_ENV)
+		if (collected) pal(split"1,2,5,4,5,6,7,13,12,10,3,12,13,14,15")
+		spr(sp or 17,x,y)
+		if tile==35 then
+			local sp=36.5-sin(t<<1)
+			spr(sp,x-6,y,unsplit"1,1,true")
+			spr(sp,x+6,y)
+		end
+		pal()
+	end
+}
+
+balloon={
+	init=function(_ENV)
+		hitbox,base_y,delay,t=split"-1,-1,9,9,11",y,0,rnd()
+	end,
+	update=function(_ENV)
+		t+=.01
+		if delay==0 then
+			y=base_y+sin(t)*2.5
+			if pcol(_ENV) then
+				local hit=nil
+				if tile==21 and plr.dashes==0 then
+					plr.dashes=1
+					hit=true
+				elseif tile==22 then
+					plr.yv,hit=-2,true
+				end
+				if hit then
+					psfx"6"
+					delay=60
+					init_smoke(_ENV)
+				end
+			end
+		else
+			delay-=1
+		end
+	end,
+	draw=function(_ENV)
+		if delay==0 then
+			spr(tile,x,y)
+			spr(38+t*8%3,x,y+7)
+		end
+	end
+}
+
+chest_key={
+	init=function(_ENV)
+		hitbox=split"0,0,7,7,11"
+	end,
+	update=function(_ENV)
+		if pcol(_ENV) then
+			sfx"23"
+			sfx_timer=4
+			for _ENV in all(obj) do
+				if (type==chest) timer=21
+			end
+			del_obj(_ENV)
+		end
+	end,
+	draw=function(_ENV)
+		local sp=flr(sin(ticks*.025)+19.5)
+		if (sp==20) xf=not xf
+		spr(sp,x,y,1,1,xf)
+	end
+}
+
+orb={
+	init=function(_ENV)
+		hitbox,base_y=split"-1,-1,9,9,11",y-10
+	end,
+	update=function(_ENV)
+		y+=base_y+sin(ticks*.025)*1.5-y>>2
+		if pcol(_ENV) then
+			sfx"51"
+			music(unsplit"10,0,7")
+			_g.screenshake,_g.impact_frms,_g.max_dashes,plr.dashes=4,4,tile,tile
+			del_obj(_ENV)
+		end
+	end,
+	draw=function(_ENV)
+		set_hairpal(tile,true)
+		spr(41,x,y)
+		pal()
+		local t=ticks*.01
+		for i=t,t+.875,.125 do
+			circfill(x+4+cos(i)*8,y+4+sin(i)*8,1,7)
+		end
+	end
+}
+
+--live objects
+big_chest={
+	init=function(_ENV)
+		hitbox,particles,delay,_g.max_dashes=split"0,15,15,0,12",{},0,0
+		tile\=30
+	end,
+	update=function(_ENV)
+		if pcol(_ENV) then
+			music"-1"
+			sfx"37"
+			plr.xflip,_g.pause_plr,delay,hitbox=plr.x>x+4,true,59
+			for i=0,7 do
+				add(particles,{
+					x=x+1+rnd"14",
+					y=y-rnd"8",
+					yv=rnd"2"-3,
+					h=7+rnd"8"
+				})
+			end
+			local _ENV=plr
+			xv,yv,tsp,lsp=unsplit"0,0,3,8"
+		elseif delay>0 then
+			delay-=1
+			if delay>0 then
+				_g.screenshake,_g.bg_idx=2
+			else
+				_g.pause_plr,_g.bg_idx,particles=false,2
+				init_obj(orb,x+4,y+4,"1",tile)
+			end
+		end
+	end,
+	draw=function(_ENV)
+		--particles
+		local o=_ENV
+		foreach(particles,function(_ENV)
+			y+=yv
+			if (y<o.y-16) y=o.y+4
+			line(x,y,x,y+h,7)
+		end)
+		--chest
+		for i=0,8,8 do
+			if (hitbox) spr(45,x+i,y,1,1,i==8)
+			spr(61,x+i,y+8,1,1,i==8)
+		end
+	end
+}
+
+chest={
+	init=function(_ENV)
+		x-=4
+		collected,timer=got_berries[roomid..x..y-4],0
+	end,
+	update=function(_ENV)
+		timer=max(timer-1)
+		if timer==1 then
+			psfx(16,20)
+			init_obj(berry,x,y-4,"2",tile==56 and 35 or 16)
+			init_smoke(_ENV,0,-4)
+			del_obj(_ENV)
+		end
+	end,
+	draw=function(_ENV)
+		if (collected) pal(split"1,5,3,4,5,6,7,13,12,10,11,12,13,14,15")
+		local s=min(timer,1)
+		spr(55+s,x+s*(rnd"3"-1),y)
+		pal()
+	end
+}
+
+cloud={
+	init=function(_ENV)
+		hitbox,solid,layer,xv=split"0,0,15,0,12",true,"0",tile==54 and .65 or -.65
+	end,
+	update=function(_ENV)
+		--move & check tangibility
+		move_obj(_ENV,xv,0,1,1,true)
+		solid,x,layer=bottom(plr)<y,(x+15)%(room.pw+15)-15,y
+		--move player if solid
+		y-=1
+		if (solid and pcol(_ENV)) y+=1 move_on_axis(plr,"x",x-last,1)
+		y,last,layer=layer,x,"0"
+	end,
+	draw=function(_ENV)
+		spr(53,x,y-1,2,1)
+	end
+}
+
+fake_wall={
+	init=function(_ENV)
+		solid=true
+	end,
+	update=function(_ENV)
+		hitbox=split"-1,-1,17,17"
+		if pcol(_ENV) and plr.dash_effect>=1 then
+			sfx"16"
+			--affect player
+			plr.xv,plr.yv=sign(plr.xv)*-1.5,-1.5
+			plr.dash_frms=0
+			--spawn berry
+			psfx(16,20)
+			if (tile==44) init_obj(berry,x+4,y+4,"2",16)
+			init_smoke(_ENV,4,4)
+			del_obj(_ENV)
+		end
+		hitbox=split"0,0,15,15,12"
+	end,
+	draw=function(_ENV)
+		pal(9,12)
+		spr(44,x,y,1,2)
+		pal(split"1,2,3,4,5,6,7,8,13,10,11,12,12,14,15")
+		spr(44,x+8,y,unsplit"1,2,true,true")
+		pal""
+	end
+}
+
+fall_floor={
+	init=function(_ENV)
+		hitbox,solid,delay=split"0,0,7,7,12",true,0
+	end,
+	update=function(_ENV)
+		if delay!=0 then
+			delay-=1
+			if delay==0 then
+				if solid then
+					solid,delay=false,60
+				elseif pcol(_ENV) then
+					delay=1
+				else
+					solid=true
+					init_smoke(_ENV)
+				end
+			end
+		else
+			--check for player
+			hitbox=split"-1,0,9,7"
+			local hit=pcol(_ENV)
+			hitbox=split"0,-1,7,7"
+			if hit or pcol(_ENV) then
+				delay=15
+				--break nearby springs
+				local o=_ENV
+				for _ENV in all(obj) do
+					if (type==spring and delay==0 and x+(hdir or 0)*8==o.x and y+(vdir or 0)*8==o.y) delay=15
+				end
+			end
+			hitbox=split"0,0,7,7,12"
+		end
+	end,
+	draw=function(_ENV)
+		spr(solid and 48+(15-delay)%15*.2,x,y)
+	end
+}
+
+flag={
+	init=function(_ENV)
+		hitbox=split"5,0,7,7,12"
+	end,
+	draw=function(_ENV)
+		spr(13+ticks*.2%3,x+7,y)
+		if not do_timer then
+			local cx,cy=camera()
+			rectfill(unsplit"40,2,88,29,0")
+			spr(unsplit"16,55,5")
+			?"x"..#got_berries,unsplit"64,8,7"
+			draw_timer(43,15)
+			?"deaths:"..deaths,48,22
+			camera(cx,cy)
+		elseif pcol(_ENV) then
+			sfx"55"
+			sfx_timer=8
+			_g.do_timer=false
+		end
+	end
+}
+
+signpost={
+	init=function(_ENV)
+		hitbox,layer,i,lines=split"0,0,7,7,12","2",0,split(room.signtext,"\n")
+	end,
+	draw=function(_ENV)
+		--update
+		if pcol(_ENV) then
+			i+=1-i>>2
+			if (i<.9) psfx(35,1)
+		else
+			i*=.75
+		end
+		--draw
+		if (lines[1]==0) return
+		local dy=y+(y>32 and #lines*-6-4 or #lines*6+1)
+		for line in all(lines) do
+			local l=sub(line,1,i*#line+.5)
+			local dx=?l,0,-64
+			?"\#0"..l,mid(camx+1,x+4-dx*.5,camx+128-dx),dy,6
+			dy+=6
+		end
+	end,
+}
+
+monument={
+	init=function(_ENV)
+		x+=4
+		hitbox,i,lines=split"-4,15,15,0,12",0,split(room.signtext,"\n")
+	end,
+	update=signpost.update,
+	draw=signpost.draw
+}
+
+spring={
+	init=function(_ENV)
+		hitbox,layer,delta,delay=split"0,0,7,7,12","0",0,0
+		--get spring dir
+		local h,d=tile-51,1
+		for a=-1,1,2 do
+			if (tfget(x*.125+a*h,y*.125+a-a*h,7)) d=a
+		end
+		hdir,vdir=d*h,d-d*h
+	end,
+	update=function(_ENV)
+		delta*=.75
+		if delay!=0 then
+			delay-=1
+			if (delay==0) delay,state=state and 0 or 60,not state
+		end
+		if (state) return
+		--check for player
+		if delta<1 and pcol(_ENV) then
+			_g.screenshake,delta=1,4
+			sfx"8"
+			--bounce player
+			if hdir==0 then
+				move_on_axis(plr,"y",y-vdir*4-plr.y,1)
+				plr.xv*=.2
+				plr.yv=vdir*-3
+			else
+				move_on_axis(plr,"x",x-hdir*4-plr.x,1)
+				plr.xv,plr.yv=hdir*-3,min(-2,plr.yv)
+			end
+			--break nearby fall_floors
+			x+=hdir
+			y+=vdir
+			for o in all(obj) do
+				if (o.type==fall_floor and o.delay==0 and col(_ENV,o)) delay,o.delay=15,15
+			end
+			x-=hdir
+			y-=vdir
+		end
+	end,
+	draw=function(_ENV)
+		if (not state) spr(51+abs(hdir),x+flr(delta)*hdir,y+flr(delta)*vdir,1,1,hdir==-1,vdir==-1)
+	end
+}
+
+--miscellaneous
+smoke={
+	init=function(_ENV)
+		x+=rnd"2"-1
+		y+=rnd"2"-1
+		xf,yf=rnd()>=.5,rnd()>=.5
+		sp=35
+	end,
+	update=function(_ENV)
+		sp-=.125
+		if (sp==32) del_obj(_ENV)
+		x+=.3
+		y+=.1
+	end,
+	draw=function(_ENV)
+		spr(sp,x,y,1,1,xf,yf)
+	end
+}
+
+lifeup={
+	init=function(_ENV)
+		t=0
+	end,
+	update=function(_ENV)
+		y-=.25
+		t+=.25
+		if (t==7.5) del_obj(_ENV)
+	end,
+	draw=function(_ENV)
+		?"IOOO",x,y,(tile and 2 or 14)+t%2
+	end
+}
+
+plr_death={
+	init=function(_ENV)
+		--sfx & vfx
+		psfx"0"
+		--particles
+		dashes,dparts,layer,_g.screenshake,_g.impact_frms,delay,_g.plr=plr.nodash and 0 or plr.dashes,{},"2",unsplit"8,1,8"
+		_g.deaths+=1
+		for i=0,.875,.125 do
+			add(dparts,{x=x+4,y=y+4,xv=cos(i)<<2,yv=sin(i)<<2})
+		end
+	end,
+	update=function(_ENV)
+		if delay!=0 then
+			delay-=.5
+		else
+			load_room(roomid,true)
+		end
+		--update particles
+		foreach(dparts,function(_ENV)
+			xv+=yv>>2
+			yv-=xv>>2
+			xv*=.9 yv*=.9
+			x+=xv y+=yv
+		end)
+	end,
+	draw=function(_ENV)
+		set_hairpal(dashes,true)
+		local delay=delay
+		foreach(dparts,function(_ENV)
+			circfill(x,y,delay,8)
+		end)
+		pal()
+	end
+}
+
+plr_spawn={
+	init=function(_ENV)
+		dashes,targ_y,_g.bg_idx=roomid==1 and 0 or 1,y,bg_idx or 2
+		--load from entrydata
+		if entrydata and not plr and not do_practice then
+			_g.plr=tbl_copy(plr_entrydata)
+		end
+		--self init
+		if connected_rooms then
+			if (plr) del_obj(_ENV) return
+		else
+			_g.plr=nil
+		end
+		sfx"4"
+		_g.camtx,layer,y,yv=x-59,"2",mid(targ_y+12,camy+128,room.dy+1<<3),-4
+		create_hair(_ENV)
+	end,
+	update=function(_ENV)
+		y+=yv
+		_g.camty=y-59
+		if y<targ_y+12 then
+			yv+=.5
+			if y>=targ_y and yv>=0 then
+				psfx"5"
+				_g.screenshake=4
+				if (checkpoint) _g.rticks=_rticks sfx"35"
+				local p=init_obj(player,x,targ_y)
+				p.hair,p.dashes=hair,dashes
+				del_obj(_ENV)
+			end
+		end
+		update_hair(_ENV)
+	end,
+	draw=function(_ENV)
+		set_hairpal(dashes,true)
+		draw_hair(_ENV)
+		spr(yv<=-1 and 3 or yv>=1 and 1 or 2,x,y,1,1,xflip)
+		spr(6,x,y,1,1,xflip)
+		pal()
+	end
+}
+
+--spikes
+for i,dir in pairs(split"up,down,left,right") do
+	_ENV[dir.."spike"]={init=function(_ENV) hitbox=split(split("0,6,7,1,8◆0,0,7,2,8◆6,0,1,7,8◆0,0,2,7,8","◆")[i]) end}
+end
+
+-- object functions
+function init_obj(_type,_x,_y,_layer,_tile)
+	local o=setmetatable({},{__index=_ENV})
+	do local _ENV=o
+		type,x,y,rem_x,rem_y,layer,tile=_type,_x,_y,0,0,_layer or "1",_tile
+	end
+	add(obj,o)
+	_type.init(o)
+	add(o.solid and solids,o)
+	return o
+end
+
+function del_obj(o)
+	del(obj,o)
+	del(solids,o)
+end
+
+function init_smoke(_ENV,xo,yo)
+	init_obj(smoke,x+(xo or 0),y+(yo or 0))
+end
+
+--dO self AND other COLLIDE?
+function col(_ENV,other)
+	local ohb=other and other.hitbox
+	if hitbox and ohb then
+		local dx,dy=other.x+ohb[1]-x-hitbox[1],other.y+ohb[2]-y-hitbox[2]
+		return dx<=hitbox[3] and -dx<=ohb[3] and dy<=hitbox[4] and -dy<=ohb[4] and other
+	end
+end
+
+function pcol(_ENV)
+	return col(_ENV,plr)
+end
+
+--tOUCHING ANY SOLIDS?
+function scol(self)
+	for _,_ENV in pairs(solids) do
+		if (solid and col(self,_ENV) and self!=_ENV) return _ENV
+	end
+end
+
+function move_obj(o,xv,yv,xstart,ystart,noclip)
+	move_on_axis(o,"x",xv,xstart or 0,noclip)
+	move_on_axis(o,"y",yv,ystart or 0,noclip)
+end
+
+--axis IS "x" OR "y"
+function move_on_axis(_ENV,axis,amount,start,noclip)
+	if amount!=0 then
+		--get velocity remainder
+		local rem,hit="rem_"..axis
+		_ENV[rem]+=amount
+		amount=_ENV[rem]+.5&-1
+		_ENV[rem]-=amount
+		--movement
+		local step=sign(amount)
+		if noclip then
+			_ENV[axis]+=step*(abs(amount)+1-start)
+		else
+			for i=start,abs(amount) do
+				_ENV[axis]+=step
+				if tflag(_ENV,0,0,0) or axis=="y" and step==1 and bottom(_ENV)%8==0 and tflag(_ENV,0,hitbox[4],3) or scol(_ENV) then
+					_ENV[axis]-=step
+					_ENV[axis.."v"],_ENV[rem]=0,0
+					return
+				end
+			end
+		end
+	end
+end
+
+--iF plr EXISTS, RETURN THE VAR
+function pval(var)
+	return plr and plr[var] or 0
+end
+
+--[[
+	cHECK TILE COLLISIONS ON HITBOX.
+	sUPPORTS ANY SIZE HITBOX.
+
+	dx & dy - POSITIONAL OFFSETS
+]]
+function tflag(_ENV,xo,yo,flag)
+	xo+=x+hitbox[1]
+	yo+=y+hitbox[2]
+	for ty=max(yo\8),min(room.dy,(yo+hitbox[4])\8) do
+		for tx=max(xo\8),min(room.dx,(xo+hitbox[3])\8) do
+			if (tfget(tx,ty,flag)) return true
+		end
+	end
+end
+
+--a ROOM-RELATIVE COMBO OF fget & mget
+function tfget(tx,ty,flag)
+	return fget(tile_at(tx,ty),flag)
+end
+
+function bottom(_ENV)
+	return _ENV==nil and 0 or y+hitbox[2]+hitbox[4]
+end
+-->8
+-- [metadata]
+
+--room metadata
+room,room_data,room_exits,room_tracks,mapdata=split"room_data,room_exits,room_tracks"
+	,{--room pos & size | x,y,w-1,h-1,title
+	"0,0,15,15,100M,\#7\f0tO \f1ascend \f0YOU NEED\n\#7\f0AT LEAST ONE DASH.",
+	"16,0,15,15,200M",
+	"32,0,15,15,300M",
+	"48,0,15,15,400M",
+	"64,0,15,15,500M,wALLJUMP TWICE!\niT GIVES EXTRA HEIGHT.\n\nuSE THE \fcbLUE bALLOON \f6AT\nTHE BOTTOM OF ITS ARC.",
+	"80,0,15,15,600M",
+	"96,0,15,15,700M",
+	"112,0,15,15,800M",
+	"0,16,15,15,900M",
+	"16,16,15,15,1000M",
+	"32,16,15,15,1100M",
+	"48,16,15,15,1200M",
+	"64,16,15,15,1300M",
+	"80,16,15,15,1400M,eVER HEARD OF rEVERSE sUCTION?\ntHAT BE THE SOLUTION!",
+	"96,16,15,15,1500M",
+	"112,16,15,15,1600M",
+	"0,32,15,15,1700M",
+	"16,32,15,15,sUMMIT",
+},{--room exits | ⬆️,⬇️,⬅️,➡️ | 0 = invalid, # = room to load
+	"2,0,0,0",
+	"3,0,0,0",
+	"4,0,0,0",
+	"5,0,0,0",
+	"6,0,0,0",
+	"7,0,0,0",
+	"8,0,0,0",
+	"9,0,0,0",
+	"10,0,0,0",
+	"11,0,0,0",
+	"12,0,0,0",
+	"13,0,0,0",
+	"14,0,0,0",
+	"15,0,0,0",
+	"16,0,0,0",
+	"17,0,0,0",
+	"18,0,0,0",
+	"0,0,0,0",
+},{--room tracks | [room #] = track to play
+	[1]=0,
+},{--map data | assigned levels will be loaded from hex
+	[3]="",
+}
+
+--split metadata into lists
+foreach(room,function(name)
+	local table=_ENV[name]
+	for i=1,#table do
+		table[i]=split(table[i])
+	end
+end)
+
+--object metadata
+obj_tiles={}
+foreach(split([[
+1,plr_spawn
+13,flag
+16,berry
+18,chest_key
+21,balloon
+22,balloon
+28,signpost
+35,berry
+44,fake_wall
+45,big_chest
+48,fall_floor
+51,spring
+52,spring
+53,cloud
+54,cloud
+55,chest
+56,chest
+60,fake_wall
+61,big_chest
+79,upspike
+95,downspike
+104,monument
+111,leftspike
+127,rightspike
+]],"\n"),function(t)
+	local tile,obj=unsplit(t)
+	obj_tiles[tile]=_ENV[obj]
+end)
+
+--room functions
+function load_room(id,forceload)
+	--practice mode
+	if do_practice then
+		plr=nil
+		if not forceload then
+			id=dg(0,1)
+			--fastest time
+			if rticks and ticks>rticks then
+				local t=ticks-rticks
+				min_rticks[id]=min(min_rticks[id] or t,t)
+			end
+		end
+	end
+	rticks=ticks
+	--refresh room data
+	ui_timer,obj,solids=30,{},{}
+	for i,n in pairs(split"x,y,dx,dy,title,signtext") do
+		room[n]=room_data[id][i] or 0
+	end
+	--attempt load from mapdata
+	local data,w=mapdata[id],room.dx+1
+	if data then
+		for i=1,#data,2 do
+			mset(room.x+i\2%w,room.y+i\2\w,"0x"..sub(data,i,i+1))
+		end
+	else
+		reload()
+	end
+	--new room
+	if (not forceload) chkp=nil
+	if id!=roomid then
+		create_vfx()
+		--new track, if needed
+		local m=room_tracks[id]
+		if (m and m!=last_track) last_track=m music(m,500,7)
+	end
+	roomid=id
+	if chkp then
+		obj,solids=tbl_copy(chkp),{}
+		foreach(obj,function(o)
+			if (o.type==player) plr=o
+			if (o.solid!=nil) add(solids,o)
+		end)
+		return
+	end
+	--save data
+	for i,n in pairs(split"roomid,max_dashes,ticks,seconds,minutes,deaths") do
+		dset(i-1,_ENV[n])
+	end
+	--load room
+	for ty=0,room.dy do
+		for tx=0,room.dx do
+			local tile=tile_at(tx,ty)
+			if tile!=0 then
+				local obj_t=obj_tiles[tile]
+				if (obj_t) init_obj(obj_t,tx<<3,ty<<3,"1",tile)
+			end
+		end
+	end
+	if (connected_rooms) add(obj,plr)
+	local _ENV=room
+	pw,ph=dx+1<<3,dy+1<<3
+end
+
+function tile_at(tx,ty)
+	return mget(room.x+tx,room.y+ty)
+end
+
+function get_mapdata()
+	local string,w="",room.dx+1
+	for i=0,w*room.dx+15 do
+		string..=sub(tostr(mget(room.x+i%w,room.y+i\w),true),5,6)
+	end
+	printh(string,"@clip")
+end
+-->8
+-- [practice mode]
+
+hud_top={'inputs','timer'}
+hud_bottom={'pos'}
+
+prac_modules,min_rticks={
+	inputs={
+		width=26,
+		draw=function()
+			?"█\-f█\-f█\-c█\n\|f█\-f█\-f█\-c█\n\|d█\-f█\-f█\-c█",hud_x,hud_y,0
+			local tbl=split"❎,⬆️,🅾️,⬅️,⬇️,➡️"
+			for i=0,5 do
+				?tbl[i+1],hud_x+(i%3)*8+1,hud_y+i\3*6+1,key(tbl[i+1]) and 6 or 13
+			end
+		end
+	},
+	pos={
+		draw=function(self)
+			self.width=max(print("\#0"..(pval"x"%2==1 and "\f6" or "\fd")..pval"x".."\fdX",hud_x+1,hud_y+1,13),print("\#0"..(pval"y"%2==1 and "\f6" or "\fd")..pval"y".."\fdY"))-hud_x+1
+		end
+	},
+	spd={
+		draw=function(self)
+			self.width=max(print("\#0"..sub(pval"xv",1,4).."\fdXV",hud_x+1,hud_y+1,13),print("\#0"..sub(pval"yv",1,4).."\fdYV"))-hud_x+1
+		end
+	},
+	rem={
+		draw=function(self)
+			self.width=max(print("\#0"..sub(pval"rem_x",1,4).."\fdRX",hud_x+1,hud_y+1,13),print("\#0"..sub(pval"rem_y",1,4).."\fdRY"))-hud_x+1
+		end
+	},
+	timer={
+		draw=function(self)
+			self.width=max(print("\#0"..ticks-rticks,hud_x+1,hud_y+1,6),print("\#0"..(min_rticks[roomid] or "-"),hud_x+1,hud_y+7,13))-hud_x+1
+		end
+	}
+},{}
 __gfx__
-0000000000a494a000a494a000a494a000a494a00a494a800888888008aaaba000a77a90000a790000007000000770777007770000dc7c000005500000055000
-0000000008aaaba008aaaba008aaaba008aaaba00abaaa8088a494a88888888800a000a0000a0a000000a00007777776777777700d77ccd00005500000055000
-00000000888888888888888888888888888888888888888088aaaba28888881800a909a0000a0a000000a00077666666677677770c77cdc00000d0000000d000
-0000000022888812228888122288881222888812218888202288888888f18f1800977a90000979000000a000767776dd766d667707cc7cd0000d00000000d000
-0000000022f18f1822f18f1822f18f1822f18f1881f81f2022888818222ffff200009000000090000000a00000dddddddddddd000ccdcdd00006000000006000
-00000000882ffff0882ffff0882ffff0882ffff00ffff28082f18f102233338800aaa000000aa0000000a00000000000000000000cdcdd500006000000060000
-0000000008333300083333700873330008373300003333700833330088333380000490000000a0000000a000000000000000000000ddd5000000600000060000
-0000000000700700007000000000007000000700000070000070070008700700009a9000000a9000000090000000000000000000000000000000000000000000
-555555550000000000000000000000000000000000000000008e7e002444444224424442242024420bb1bb30d6d1d6d10bb1bb30000000000000000070000000
-5555555500000000000000000000000000000000222222220877ee8042111124421011244210012403b3b310d761d76103b3b310007700000770070007000007
-5500005500000000000000000000000002888280211111120e77e8e0411111144110011441000012028888206775677502888820007770700777000000000000
-55000055007000700499994000000000289998982111111807ee7e80411111144100000220000000089888800605060578988887077777700770000000000000
-5500005550605060000550000000000089998982811111120ee8e880411111142000001400000002088889800700070078888987077777700000700000000000
-550000555776577600200200000000002dd76dd22dd76dd20e8e8820411111144110011421000014088988800000000008898880077777700000077000000000
-55555555167d167d0005500000000000289998922899989200888200421111244211012442100124028888200000000002888820070777000007077007000070
-555555551d6d1d6d0020020004999940899989828999898200000000244444422444244224420242002882000000000000288200000000007000000000000000
-5777777557777777777777777777777577cccccccccccccccccccc77577777755555555555555555555555551155000006777760000000000000000000000000
-77777777777777777777777777777777777cccccccccccccccccc77777777777555555555555555005555555d670000067777776000777770000000000000000
-777d77777777ddddd777777ddddd7777777cccccccccccccccccc7777777777755555555555555000055555567767000777777770067dd600000000000000000
-77dcdd77777dcccccdd77ddcccccd7777777cccccccccccccccc7777777dd777555555555555500000055555dd6000007776117707d666000000000000000000
-77cccc7777dccccccccddccccccccd777777cccccccccccccccc777777dccd775555555555550000000055551155000077713367077dd0000777777600000000
-777cc77777cc77ccccccccccccc7cc77777dccccccccccccccccd77777cccc77555555555550000000000555d6700000616333160677600006776d7706760000
-7777777777cc77cccccccccccccdcc77777cccccccccccccccccc77777c7cc77555555555500000000000055677670006333bb36000000000000067700777777
-5777777577ccddcccccccccccccccc7777dccccccccccccccccccd7777cdcc77555555555000000000000005dd6000000333bb30000000000000006700067776
-77cccc7777cccccccccccccccccccc77577777777777777777777775777ccc77555555555000000000000005000006dd03333330000000000000000000000000
-777ccc7777cccccccccccccccccccc77777777777777777777777777777cc7775055555555000000000000550007677603b33330000000000ee0ee0000001000
-777ccc7777cc7cccccccccccc77ccc777777ddd77d7777dd7ddd7777777cc7775555005555500000000005550000076d03333330000600000ee8ee0000003030
-77dcc77777ccdcccccccccccc77ccc77777dcccddcdd7dccdcccd77777dcc777555500555555000000005555000055110133b3100066000000898000003010b0
-77ccc777777cccccccc77ccccddcc777777cccccccccdcccccccc77777cccd77555555555555500000055555000006dd00333300006067000ee8ee0000111310
-777cc7777777ccccc777777ccccc77777777ccc77777c7777ccc777777cccc77550555555555550000555555000767760002200006cc77000ee3ee000311bb00
-777cc777777777777777777777777777777777777777777777777777777cc7775555555555555550055555550000076d0004400006cc7070000b000001b1bb10
-77dccd7757777777777777777777777557777777777777777777777557777775555555555555555555555555000055110024420006070c70000b000001313310
-5777755700000000077777777777777777777770077777700000000000000000cccccccc66000660000000000000000000000000000000000000000000000000
-7777777700000000700006660000666000006667700066670000000000000000c77ccccc66717660000000000000000000000000000000000000000000000000
-7777dd770000000070cc777cccc777ccccc7770770c777070000000000000000c77cc7cc07171700000000000000000000000000000000000000000000000000
-777dccdd0000000070c777cccc777ccccc777c07707c7c070000000000000000cddccdcc05995500000000000000000000007000000000000000000000000000
-77dc99cc0005500070606000060600000606000770060007000288eeee882000cccccccc05677500000000000000000000070700000000000000000000000000
-579c77cc00555500700600000060000000600007760000070028eeeeeeee8200cc7ccccc01767100000000000000000000600070000000000000000000000000
-577c77cc055555507600000060000000600c000770000c07008e8eeeeee8e800ccdcc7cc01666500000000000000000006000006000000000000000000000000
-777cddcc555555557000000000000000000000077000000700822222e2e22800cccccdcc099199100000000000000000d000000d000000000000000000000000
-777ccccc555555557000000000000000000000077000000700eeeeeeeeeeee000660006600000000000000000000000c0000000d000700000000000000000000
-577c9ccc055555507000000c000000000000000770cc000700e22e2222e22e00066717660000000000000000000000d000000000d07060000000000000000000
-57dc7ccc0055550070000000000cc0000000000770cc000700eeeeeeeeeeee0000717170000000000000000000000c0000000000000000000000000000000000
-779cdccc0005500070c00000000cc00000000c0770000c0700eee222e22eee0000559950066766006667660066000c0066676600066766006667660066676600
-7779cc990000000070000000000000000000000770000007008eeeeeeeeee8000057765066676660666766606600c00066676660666766606667666066676660
-777799770000000070000000000000000000000770c000070088888888888800001767106600066066000000660d000066000000660000000067000066000000
-777777770000000070000000c00000000000000770000007008877888777780000566610dd000000ddd60000dd000000ddd60000ddd6ddd000d60000ddd60000
-57777577000000007000000000000000000000077000c007077777777777777001991990dd000dd0dd000000dd0000d0dd000000000000d000d60000dd000000
-000000006777777770000000000000000000000770000007007777005000000000000005ddd6ddd0ddd6dd00ddd6ddd0ddd6dd00ddd6ddd000d60000ddd6dd00
-0024aaa700006660700000000000000000000007700c00070600006055000000000000550dd6dd00ddd6ddd0ddd6ddd0ddd6ddd00dd6dd0000d60000ddd6ddd0
-04aa9899ccc777cc700000000000c000000000077000000770770007555000000000055500000000000000000000000000000000000000000000000000000000
-2a9aaa77cc777ccc7000000cc0000000000000077000cc077077820755550000000055550000000000000d00000000000000000000000000000d000000000000
-4aa7a777060600007000000cc0000000000c00077000cc077008880755550000000055550000000000000d000000000000000000000000000000d00000000000
-a9999aa70060000070c00000000000000000000770c00007700282075550000000000555000000000000c00000000000000000000000000000000c0000000000
-a999999960000000700000000000000000000007700000070600006055000000000000550000000000cc0000000000000000000000000000000000c000000000
-a89999990000000007777777777777777777777007777770007777005000000000000005000000000d000000000000000000000000000000000000c000000000
-aaaaaaaa0000000007777777777777777777777007777770004bb30000430000004003bb00000000d0000000000000000000000000000000000000d000000000
-a89898a10000000070006660000066600000666770006667004bbbbb004bb000004bbbbb0000000100676000000000000000000000676000000000d00c000000
-a898a8a10000c00070c777ccccc777ccccc7770770c77707042003bb042bbbbb042bb300000000d00060606060676067606760600067606700670010d0c00000
-a89888aac000000070707ccccc777ccccc777c07707c7c07040000000400bb3004000000000001000067606060006000600700600060606060606001000c0000
-489999aac0000000700600000606000006060007700600070400000004000000040000000000010000d000d0d0060006000600d000d0d0d0d0d0d000000d0000
-289888990000000076000000006000000060000776000c074200000042000000420000000000010000d00006d0d6d0d6d0d6d0d6d0d0d006d0d6d00000001000
-2298a888000000007000000060000000600000077000000740000000400000004000000000000000000000000000000000000000000000000000000000000000
-11122222777777760777777777777777777777700777777040000000400000004000000000010000000000000000000000000000000000000000000000000010
+000000000888888000a494a008aaaba00a494a80000000000000000000000000000000000000000017761166613b3bb000000000004003bb00430000004bbb30
+0000000088a494a808aaaba0888888880abaaa800000000000000000000000000000000000000000777266161628882000000000004bbbbb004bb000004bbbbb
+0000000022aaaba2888888888888881888888880000000000000000000000000000000000000000077787d0d0d89889000007000042bbb30042bbbbb042003bb
+00000000228888882288881288f18f18218888200000000000000000000000000000000000000000628876666688988000077600040000000400bb3004000000
+000000008888881822f18f1822fffff281f81f200000000000000000000000000000000000000000167711ddd112821000777700040000000400000004000000
+0000000088f18f1088fffff0223333880fffff800000000000000000000000000000000000000000000000000000000006700770420000004200000042000000
+00000000080000000800000088000080003333700033330007333300007333000033330000333700000000000000000007000060400000004000000040000000
+000000000000000000000000080000000000700000700700000000700000070000077000007000000000000000000000d000000d400000004000000040000000
+03b31bb00b1313b00000000000000000000000000028880000dccc00000000000000000000000000000000000000000c00024444000000000000000000024444
+01b3bb3003b3bbb0000000000000000000000000088888200cccccd0000000000000000000d666d000d6666d066000d02444422200d66d00d6660000244b3222
+0288882002888820aaaa0a0a00aaaa00000aa000087888800c7cccc00000000000000000066666660666666606600c004114141406666660666666d044798744
+0898888008988880a00a9aa900aa9a00000aa000088888800cccccc00000000000000000066000660660000006600c0022144442066000d00066666022488442
+0888898008888980a00a9aa900aa9a00000aa000088888800cccccc00000000000000000dd0000005ddd50005d00c0004444200000dd000000dd000044442000
+08898880088988809a990000009a000000099000028888800dccccc00000000000000000dd000dd0dd000000dd000050000110005000dd0005d5000000011000
+02888820028888200000000000000000000000000088820000cccd000000000000000000ddddddd0dddddd50ddddddd000017700dddddd000dd0000000017700
+00288200002882000000000000000000000000000000000000000000000000000000000005ddd5005dddddd0ddddddd00676776605dd50000dd0000006767766
+0000000000000000000000000000000000000000000000000000d0000000d000000d000000777700000000000000000057777667000000000000000000000000
+0000000000000060000007000007777700000000000000000000d0000000d000000d000006000060000000d000000000777777770049fff70d00000000000000
+00000000000000000000777000776770000000060000000000060000000060000006000070770007000000c0000000007777dd7709ff989900c0000000000000
+0000000007000000077007000767760000077777000000000006000000006000000600007077820700700c0000000000777dccdd4f9fff77000c000006000000
+0600000077700000777700000776600007767677067000000006000000060000000060007008880706770d000000000077dc99cc9ff7f777000c000066000000
+000000000700000077770070067770000677667007776000000600000006000000006000700282070776010000000000679c77ccf9999ff70000d000d6d00000
+00000000000000000770000000000000007760000776767000006000000600000000600006000060c600d00000000000777c77ccf99999990000010c00c00000
+00000000000000000000000000000000000000000067677700006000000600000000600000777700d000000000000000777cddccf8999999000000d0000c0000
+2444444224424442242012420000000000000000000677777777600000000000000000000000000c0660006666000660777cccccffffffff000000000000c000
+421111244210112441000014000000000004200006777777777777600000000022222222000000010667176666717660677c9cccf89898f1000000000000d000
+411111144110011420000002000000000009420277767766667767770288828021111112000000d0007171700717170067dc7ccc9898f8f10000000000000100
+4111111441000002100000000499994000094050776766dddd6676772899989821111118000001000055995005995500779cdcccf89888ff0000000000000d00
+41111114200000140000000102444420000940500d766dddddd667d089998982811111120000010000577650056775007779cc99989999ff0000000000000100
+411111144110011420000002002002000009420200000000000000002dd76dd22dd76dd200000100001767100176710077779977489888990000000000000010
+421111244211012441000014000550000004200000000000000000002899989228999892000000000056661001666500777777772498f8880000000000000000
+24444442244424422421024200200200000000000000000000000000899989828999898200010000019919900991991057777677222222220000000000000001
+57777777777777777777777557777775077777777777777777777770077777702499499949994999499949924999499955555555000000005555555500000000
+77777777777777777777777777777777700006660000666000006667700066674224222422242224222422442224222455555550000000000555555500000000
+7777ddddd777777ddddd77777777777770cc777cccc777ccccc7770770c777072444444444444444444444424444444455555500000000000055555500000000
+777dcccccdd77ddcccccd777777dd77770c777cccc777ccccc777c07707c7c070022222000000000022222000002200055555000000000000005555500000000
+77dccccccccddccccccccd7777dccd77706060000606000006060007700600072444200000000000000244420004200055550000000550000000555500600060
+77cc77ccccccccccccc7cc7777cccc77700600000060000000600007760000072220000000000000000002220004400055500000005555000000055550705070
+77cc77cccccccccccccdcc7777c7cc777600000060000000600c000770000c070000000000000000000000000002400055000000055555500000005556765676
+77ccddcccccccccccccccc7777cdcc77700000000000000000000007700000070000000000000000000000000002200050000000555555550000000516661666
+77cccccccccccccccccccc7777cccc77700000000000000000000007700000070000000000000000000000000004200000000005555555555000000066616661
+777cccccccccccccccccc777777ccc777000000c000000000000000770cc0007000000000000500000ee0ee00004400000000055555555555500000067616761
+777cccccccccccccccccc777777ccc7770000000000cc0000000000770cc0007000000000000303000ee8ee00002400000000555555555555550000077657765
+7777cccccccccccccccc777777dcc77770c00000000cc00000000c0770000c0700001000003050b0000898000002200000005555555555555555000006050605
+7777cccccccccccccccc777777ccc777700000000000000000000007700000070100b0100051531000ee8ee00004200000005555555555555555000007000700
+777dccccccccccccccccd777777cc77770000000000000000000000770c00007001b11000351bb0000ee3ee00004400000000555555555555550000000000000
+777cccccccccccccccccc777777cc77770000000c00000000000000770000007031b113001b1bb100000b0000002400000000055555555555500000000000000
+77dccccccccccccccccccd7777dccd777000000000000000000000077000c00703133130013133100000b0000002200000000005555555555000000000000000
+77cccccccccccccccccccc77777ccc77700000000000000000000007700000070000000000000000000000000677776050000000555555550000000500000066
+77cccccccccccccccccccc77777cc777700000000000000000000007700c00070000000000000000000000006777777655000000055555500000005500006777
+77cc7cccccccccccc77ccc77777cc777700000000000c00000000007700000070000000000000000000600007777777755500000005555000000055500000066
+77ccdcccccccccccc77ccc7777dcc7777000000cc0000000000000077000cc070000000000000000006600007776117755550000000550000000555500000551
+777cccccccc77ccccddcc77777cccd777000000cc0000000000c00077000cc07000288eeee882000006067007771336755555000000000000005555500000066
+7777ccccc777777ccccc777777cccc7770c00000000000000000000770c000070028eeeeeeee820006cc77006163331655555500000000000055555500006777
+777777777777777777777777777cc77770000000000000000000000770000007008e8eeeeee8e80006cc70706333bb3655555550000000000555555500000066
+577777777777777777777775577777750777777777777777777777700777777000822222e2e2280006070c700333bb3055555555000000005555555500000551
+577777777777777777777775577777750777777777777777777777700777777000eeeeeeeeeeee0006070c7003333330cccccccc555555555555555511550000
+777777777777777777777777777777777000066600006660000066677000666700e22e2222e22e0006cc707003b33330c77ccccc505555555550055566700000
+7777ddd77d7777dd7ddd7777777d777770cc777cccc777ccccc7770770c7770700eeeeeeeeeeee0006cc770003333330c77cc7cc555500555500005567767000
+777dcccddcdd7dccdcccd77777dcdd7770c777cccc777ccccc777c07707c7c0700eee222e22eee00006067000133b310cddccdcc555500555000000566600000
+777cccccccccdcccccccc77777cccc7770606000060600000606000770060007008eeeeeeeeee8000066000000333300cccccccc555555555000000511550000
+7777ccc77777c7777ccc7777777cc77770060000006000000060000776000c0700888888888888000006000000022000cc7ccccc550555555500005566700000
+777777777777777777777777777777777600000060000000600000077000000700887788877778000000000000044000ccdcc7cc555555555550055567767000
+577777777777777777777775577777750777777777777777777777700777777007777777777777700000000000244200cccccdcc555555555555555566600000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000210000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+0000000000f4000000f4000000f40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+000073f4f403f4f4f403f4f4f4030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+84b4a404141414141414141414141414000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b50006161616161616161616161616000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b5000000f6f5f5f50000f6f5f5f5000000000000000000d0000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b40000000000000000000000000001000000000000000004240000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b500f4f4f4f70000f4f4f4f7000000000000000000004405250000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+84b4a404141414141414141414141414000000000000004506250000000061000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b50006161616161616161616161616000000000000004656052400000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b5000000000000c300f50000000000000000000000000000052500000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b40000000000f4f40000000000000000000000000000a6000515240000b3000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00b500f4f4f4f40424f4f4f4f4f4001000000004142454545405c725000414140000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+14141414141414151514141414142494001000061616171717161626000616160000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000094a4b4c4d4e4f400000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000095a5b5c5d5e5f500000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000096a6b6c6d6e6f600000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000097a7b7c7d7e7f700000000
+1515c7151515151515151515c7152500006100610061006100610061006100610000000000000000000000000000000000000000000000000000000000000000
 __label__
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
@@ -1636,67 +1480,6 @@ __label__
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000700000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000770000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000770000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000007000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000070000000000000000006000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000060600000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000d00060000000000000066000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000d00000c000000000000066000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000000d000000c000000000000000000000000000000000000000000000000060000000000
-00000000000000000000000000000000000000000000000000000000000c0000000c000600000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000d000000000c060d0000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000c00000000000d000d000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000000000000c0000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000006666600666666006600c00066666600066666006666660066666600000000000000000000000000000000000000
-0000000000000000000000000000000000006666666066666660660c000066666660666666606666666066666660000000000000000000000000000000000000
-00000000000000000000000000000000000066000660660000006600000066000000660000000066000066000000000000000000000000000000000000000000
-000000000000000000000000000000000000dd000000dddd0000dd000000dddd0000ddddddd000dd0000dddd0000000000000000000000000000000000000000
-000000000000000000000000000000000000dd000dd0dd000000dd0000d0dd000000000000d000dd0000dd000000000000000000000000000000000000000000
-000000000000000000000000000000000000ddddddd0dddddd00ddddddd0dddddd00ddddddd000dd0000dddddd00000000000000000000000000000000000000
-0000000000000000000000000000000000000ddddd00ddddddd0ddddddd0ddddddd00ddddd0000dd0000ddddddd0000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000c000000000000000000000000000000c00000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000000c00000000000000000000000000000000c0000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000cc0000000000000000000000000000000000c000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000000c000000000000000000000000000000000000c000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000c0000000000000000000000000000000000000c000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000100000000000000000000000000000000000000c00c000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000c0000000000000000000000000000000000000001010c00000000000000000000000000000000000000000
-000000000000000000000000000000000000000001000000000000000000000000000000000000000001000c0000000000000000000000000000000000000000
-00000000000000000000000000000000000000000100000000000000000000000000000000000000000000010000000600000000000000000000000000000000
-00000000000000000000000000000000000000000100000000000000000000000000000000000000000000001000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000010000000000000000000000000000000000000000000000000010000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
@@ -1707,35 +1490,6 @@ __label__
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000005050000005500000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000005050050050006000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000500555050000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000005050050050000000000000600000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000005050000005500000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000070000000000660000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000660000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000007000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000055505550555055500000555050500550555005500550550000000000000000000000000000000000000000
-00000000000000000000000000000000000000000055505050050005000000050050505050505050005050505000000000000000000000000000000000000000
-00000000000000000000000000000000000000000050505550050005000000050055505050550055505050505000000000000000000000000000000000000000
-00000000000000000000000000000000000000000050505050050005000000050050505050505000505050505000000000000000000000000000000000000000
-00000000000000000000000000000000000000000050505050050005000000050050505500505055005500505000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000605500055055505000000055505550555055505050000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000005050505050005000000050505000505050505050000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000005050505055005000000055005500550055005550000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000005050505050005000000050505000505050500050000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000005050550055505550000055505550505050505550000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
@@ -1743,10 +1497,100 @@ __label__
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000600000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000007000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000006000000000000000000000000000000000000000077600000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000777700000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000006700770000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000007000060000000000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000000000000000000000000000000d000000d000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000d666d000d6666d066000d000d6666d00d66d00d666000000d6666d000000000000000000000000000000000000
+000000000000000000000000000000000000066666660666666606600c000666666606666660666666d006666666000000000000000000000000000000000000
+000000000000000000000000000000000000066000660660000006600c0006600000066000d00066666006600000000000000000000000000007000000000000
+000000000000000000000000000000000000dd0000005ddd50005d00c6005ddd500000dd000000dd00005ddd5000000000000000000000000000000000000000
+000000000000000000000000000000000000dd000dd0dd000000dd000050dd0000005000dd0005d50000dd000000000000000000000000000000000000000060
+000000000000000000000000000000000000ddddddd0dddddd50ddddddd0dddddd50dddddd000dd00000dddddd50000000000000000000000000000000000000
+00000000000000000000000000000000000005ddd5005dddddd0ddddddd05dddddd005dd50000dd000005dddddd0000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000d00000000000000000000000000d00000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000c000000000000000000000000000c0000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000700c00000000000000000000000000000c000000000000000000000000000000000000000000000000
+0000000000070000000000000000000000000000000006770d00000000000000000000000000000c000000000000000000000000000000000000000000000000
+00000000000700000000000000000000000000000000077601000000000000000000000000000000d00000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000c600d0000000000000000000000000000000010c00000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000d0000000000000000000000000000000000000d000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000c00000000000000000000000000000000000000000000c000000000000000000000000000007000000000
+0000000000000000000000000000000000000000000100000000000000000000000000000000000000000000d000000000000000000000000000000770000000
+000000000000000000000000000000000000000000d0000000000000000000000000000000000000000000000100000000000000000000000000000000000000
+00000000000000000000000000000000000000000100000000000000000000000000000000000000000000000d00000000000000000000000000000000000000
+00000000000000000000000000000000000000000100000000000000000000000000000000000000000000000100000000000000000000000000000000000000
+00000000000000000000000000000000000000000100000000000000000000000000000000000000000000000010000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000010000000000000000000000000000000000000000000000000001000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000ddddd0000d00ddddd00006600000000000000000000000000000000000000000000000000
+000000000000000000000000000000000000000000000000000000dd000dd00d00dd0d0dd0000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000000000000000000000000dd0d0dd00d00ddd0ddd0000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000000000000000000000000dd000dd00d00dd0d0dd0000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000ddddd00d0000ddddd00000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00006606660666006606660660066606000000006606660666066600000666060600000000000000000000000000000000000000070000000000000000000000
+00060606060060060000600606060606000000060006060666060000000606060600000000000000000000000000000000000000000000000000000000000000
+00060606600060060000600606066606000000060006660606066000000660066600000000000000000000000000000000000000000000000000000000000000
+00060606060060060600600606060606000000060606060606060000000606000600000000000000000000000000000000000000000000000000000000000000
+00066006060666766606660606060606660000066606060606066600000666066600000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000ddd000000000000000000000ddd00000000000000000000000000000dd000000dd000000000000000000ddd000000000000000000000000000000000000
+00000ddd00dd0dd00dd00d0d000000d00d0d00dd0dd000dd00dd0dd000000dd000000d0d077d0ddd0d0000000d0d0ddd0dd00dd00d0d00000000000000000000
+00000d0d0d0d0d0d0d0d0ddd000000d00d0d0d0d0d0d0d000d0d0d0d000000dd00000d0d0d0d0dd00d0000000dd00dd00d0d0d0d0ddd00000000000000000000
+00000d0d0ddd0d0d0d0d000d000000d00ddd0d0d0dd0000d0d0d0d0d00000d0d00000d0d0d0d0d000d0000000d0d0d000dd00dd0000d00000000000000000000
+00000d0d0d0d0dd00dd00dd0000000d00d0d0dd00d0d0dd00dd00d0d00000ddd00000d0d0dd000dd00dd00000ddd00dd0d0d0d0d0dd000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+0000000ccc00cc0cc000000ccc0c0c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+0000000ccc0c0c0c0c00000c0c0c0c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+0000000c0c0c0c0c0c00000cc00ccc00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000070
+0000000c0c0c0c0c0c00000c0c000c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+0000000c0c0cc00ccc00000ccc0ccc00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+000000000ddd00700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+000000000d0d0ddd0ddd0d0d0ddd0dd000dd0ddd0d0d0ddd0d000000000000000000000000000000000000000000000000000000000000000000000000000000
+000000000ddd0dd000d00d0d0dd00d0d0d0d00d000d00dd00d000000000000000000000000000000000000000000000000000000000000000000000000000000
+000000000d0d0d0000d00ddd0d000dd00ddd00d000d00d000d000000000000000000000000000000000000000000000000000000000000000000000000000000
+000000000d0d00dd00d00d0d00dd0d0d0d000ddd0d0d00dd00dd0000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007700000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
@@ -1759,78 +1603,78 @@ __label__
 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 
 __gff__
-0000000000000000000000000000040404020000000000000000000200000000030303030306030304040402020000000303030303030303040404020206020200041313131302020602000080000000000413161313020202808080808080800006131313130204048080808080808000061313131300000080808080808080
+0000000000000000000000008000000000000000000000000080808002808002000000000000000000008000000080008000000000000000008002020000008083838383939393938a8a8a8a04040402838383839393939302020202040404028383838393939393020204020404040283838383939393930202040283040402
 0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 __map__
-353535353535353523161624252548252628382829000000002a2838282810280000000000000000001111111111112428281028290000000024263435353536262b00003b52535424253233670000001600000020001b0000000000000000002838282900000000000000000000000000160000000000000000000000000000
-2900000000000000370000313232322526282941140000000000002a283828280000000000000016003435353535352538282900000000006831262c16084825262b1c003b5200542433382900000000160000000017270000000000000000002829000000000000000000000000000000000000000000000000000000000000
-08000000000000000000001b1b1b1b2426293a283867000000000000002a28380000000000000000000000003b2a38242900000000000000002a303c583f2425262b00003b5200543010290000000000000000000000370000000000000000002900000000000000000000000000000000000000000000000000000000000000
-00000000000000000000000000000024263a1029510000000000000000002a281111111111111111110000003b002a2400000000000000000000242222222525262b00003b52006437290000000000001111111111111111112123000000000000000000600000000000000000000000004c0000000000000000000000000000
-000000000000000000000000000000242628290000000000000000000000002a1b1b1b1b1b1b1b1b201111212300002400000000001600000000244825252548252300003b52542045000000000000001b1b1b1b1b1b1b1b1b3133000000000000000000000000000000000000000000790d7f00000000000000000000000000
-230000000000000017000000000000242629000000000000000000000000080000001600000000001b1b1b313311112400000000000000000000242525252525252600003b62637364000000000000000000000000000000003b2b00000000170000000034360000000000000000000043434400000000000000000000000000
-2600000000000000000000000000002426000000000000000000000000000b000011111111111111111100003d003a240000000000000000006831253232252548260000000000000000000000000000002122234343443d003b2b00000000000000000000000000000000000000000053000044000d11111111111111110000
-260000143d0000000000000000003b24260000000000000000000000000000000021222222361b1b1b1b727343434343000000000000000000002a3742443125252522222300000000000000000000000031254822235344003b2b00000000000000000000000000000000000000000000005354003b21222223111111270000
-26724343440000000000002c000000242600000000000011000000000000000000243232332b00000000003b5253000000000000000000000000002a6263436125254825330000000000000000000000001b313225252223003b2b00000000000000000000000000000000160011000053530054003b3132322610111137003b
-25236263640000000000003c003f00242600000000000017000000000000000000306867000000686700003b520053000000000000000000000000002a2052534832323300000000003b172b0000000000001b1b31254826003b2b00000000000000000000000000000000000017000000535354003b2b003b3011111045003b
-253235353600000000003435222222252600000000000000000000000000000000302a293e1111111111113b52005353000000000000000000000000002a52002672442b0000000000001b0000000016120000003a312526003b2b0000000000000000000000000000000000001b000000000054003b2b003b3011111155163b
-333829000000000000002a28244825252600000000000000000000000000000000300000213535353535363b52005300000000000000000000000000000052532523552b0000000000000000000000002339003a293b2426003b2b00000000000000000000000000000000000011000000530054003b272b003010111155003b
-10286700000000000000002a313225482600000000000000000000000000000000371111300000002c00003b62000000000000000000000000003d00144253002526652b00000000002123000000000026106751003b2426003b2b00001700000000000000000000000000000020000053000054003b302b003011111155003b
-2829002c000000004647000042442425336700003d00000000000011111111113f1b1b1b300000003c003a2123525300000000000000000000002135366271634825232b00000000002426000000000026283941003b313300000000000000000000000000000000000000000000000000005354003b24233b3741391055003b
-2900003c00003f0156573f00626424252900000020000000000001212222222222222222260001002122223233520053000000000100000000003000003e58272525262b41000000012426000000000026012a383942434344111111111111110100000000000000000000000000000000000054013b24260000512900524343
-22222222222222222222222222222548111111111111111111006824254825252532323233000000313233727363636300000000000b000b000b37006834352525252522236700000024261111111111260000512a525353542122222235353500000b000000000000000b000000000063636364673b31332b34353536626363
-000000000000000016000000000000001600003b300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000001100003b300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000001b00003b370000000000000000000000003f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000000002700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-0800000000000000000000000000140011000000000000000000000000000000003000000000000000004114000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-00000000000d000000000000003436001b000034362b00000000000000001700003000000000000000002a200000000d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000001b1b000000000000000000000d0000000000000d3700000000000000000000000000000000000000000000760000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000000001b00000000000000000000000000000000000000000000212300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000000082c00000000000000000000000000000000000000000042242600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000011000000000000583c001111111111111111111111113400000000000000523126000000000d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-111111000000000000000000000000000000000000003b2711272b00000000002235361b1b1b1b1b1b1b0000001b1b1b0000000000000062632423000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-343523002700000000000000000000000000000000003b371b372b0000000000331b1b000000000000000000000000000000000000000000002426000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-1b1037003000000000000000000000160000000000003b2b003b2b00000000001b000000000000000000000000000000000000000000003d002425230000490000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-011b3b003000000000000000000000000000000000003b2b003b2b0000000000000000000000000000000000000000000000002122234343432448260021222200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000034353300000000000000170000000000000000003b2b013b2b00000000000100003b2700000000000000000000000001003132323535353232330031323200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000003b2b0d3b2b00000000000d00003b300000000000000000000000000d000d000d000d000d000d000d000d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+71717171717171714215155051517c51525d7d5d4c000000004e5d7d5d5d7e5d0000000000000000004f4f4f4f4f4f505d5d7e5d4c00000000507c4141414141525e00006f5455565051616161616161000000000000004f4f4f4f4f4f4f4f4f5d7d5d4c00000000000000000000000000430000000000001200000000000000
+4c0000000c0000006300006061616151525d4c4d370000000000004e5d7d5d5d00000000000000155c707171717171517d5d4c0000000000006061515151517c527f00236f54005650627d4c00000000000000000000004041414141414141415d4c000000370000000000000000000000530000000000000000000000000000
+12191a1b1a1d1e1a5b00005f5f5f5f50524c6e5d7d5e000000000000004e5d7d4f4f4f4f4f4f4f4f006d00006f4e7d504c00000000000000005b0050517c5161527f00006f540056537e4c0000000000001500000000005061616161616161614c000000494b000000000000000000006f607200000000000000000000000000
+00002a0016002e2f5b00000000000050526e7e4c6d0000000000000000004e5d7171717171717142000000006f004e500000000000000000005b00505151525f527f00006f540066634c3700000000004f4f00004f4f4f53000000000000120000000000005b0000000000000000000000374700000000000000000000000000
+003900000000003f5b00000000000050525d4c0000000000000000000000004e5f5f5f5f5f5f5f634f4f4f40420000500000000000000000005b00505151521551425e006f545673474849000000000071724f4f70717162304042000000000000000000005b0000000000004f0000004a446600000000000000000000000000
+427f00000000005f3000000000000050524c0000000000000000000000001200000015000000005f5f5f5f60624f4f500000000000000000005b37507c515200515200006f646575660000000000000000005f5f000000000050626f744545451200000070720000000000003000000000570000000000000000000000000000
+527f000000000000000000000000005052000000000035000000000000003500004f4f4f4f4f4f4f4f4f00006a006e50000000000000000000494a60615152007c52001f0000000000000000000000000040414274460037005300006f64656500000000000000000000000000000000005700474f4f4f00004f4f4f4f4f0000
+527f0000370000000000000000006f50520000000000000000000000000000000040414141725f5f5f5f74754545454500000000000000000000004e7d606200515141414171717200000000000000000060617c42647576005300000000007a00000000000000000000000000000000005700547640425f5f40717171420000
+52744545460000000000006b00000050520000000000004f000000000000000000506161620000000000006f545500000000000000000000000000004e5d470051517c5162000000000000005c404141005f5f60514141420053000000000000000000000000000000000015004f0000005730677061625f5f5300000063006f
+51426465660000000000007b005a00505200000000000030000000000000000000535c5e0000005c5e00006f54005500000000000000000000000000004e57007c6161620000000000000000005061610000005f60517c526f50414141414200000000000000000000000000003000004f672c00006f0000005300730000006f
+516171717200000000007071414141515200000000000000000000000000000000534e4c5a4f4f4f4f4f4f6f54005555000000000000000000000000000057005274467f0000000000404200005300126c0000006e6051526f505161616162004f4f4f4f4f4f4f4f4f4f4f4f4f4f00005f5b0000006f00000053005f7347006f
+627d4c000000000000007a00507c51515200000000000000000000000000000000530000407171717171726f54005500000000000000000000000000000057005142577f000000000050524800530000426c006e4c6f50526f50625f5f5f5f007171717171717171717171717142000045454546006f4042005300005f57156f
+7e5d5e0000000000000000006061517c5200000000000000000000000000000000634f4f530000006b00006f640000000000000000000000000000005a4466005152677f000000005c50520000630000527e5e6d006f50526f637f00004f00000000000000000000000000000063000055000056006f50526f5300005c57006f
+5d4c006b000000006869000044465051625e00006a0000000000004f4f4f4f4f595f5f5f530000007b006e4042545500000000000000000000004071726700007c51427f000000000050520000000000524e6c4d006f606200000000004300000000000000000000000000000000000000005556006f50526f6300000057006f
+4c00007b0000580178795900646650514c00000073000000000001404141414141414141520001004041416162540055000000000000010000005300000012435151527f1c010000005052000016000052014e7d6c444546434f4f4f4f534f4f0100000000000000000000000000000000000056016f50520000000000544545
+4141414141414141414141414141517c4f4f4f4f4f4f4f4f4f004a50517c5151516161616248494a60616274756565650000000000350035003563005c70715161616171724800000050524f4f4f4f4f5248496d4e54555650414141415141410000350000000000000035000000000065656566486f60617171717172646565
+120000000000000000000000005b00001500006f437f00000000000000000000005b0000000000000000000000000000517c51517c521515151550517c7c517c5151517c515152006f50517c5151515151515151515152000050517c515151510000000000000000000000000000000051616161616161616161616161616200
+000000000000000000000000005b37004f00006f537f00000000000000000000005b0000000000000000000000000000616161616162000000006061616161617c515151515162006f6051516161617c515151515151520000506161616161510000000000000000000000000000150052000000000000000000000000000000
+000000000000000016000000004b494a5f00006f637f00000000000000000000005b000000000000000000000000000000000000335f000000000000000000005151515151527f00006f50527f4f155051616161517c52000053154f4f0000500000120000000000000000000000000052001200004f00004f00000000370000
+000000000000000000000000005b000000000000000000000000000000000000494300000000000000000000000000000023004b30430000000000000000000051517c7c51627f00006f60624f5f6f505200005c6061625e00633070720000500000000000000000000000000000000052003000003000003000004b49494b00
+000000000000000000000000005b00004f000000000000000000000000000000005300000000000000000000000000000000007071617171717171714142000061616161527f0000000000006f6f4f50520012006d5f6d0000006e7d5d6c00500000000000000000004f4f0000001600524f4f4f4f4f4f4f4f4f4f5b00595b00
+4f3300000000000000000000347072005f00007071727f00000000000000003000530000000000000016000000001200003a0000000000000000000050520000005b0030637f000000006f707171716152003a00004f0000006e5d5d7e4c37600016000000000000004042000000000051414141414141414141414141417200
+484900000000000000000000005f5f000000000000000000000016000000000016630000000000000000000000003b0041414141717171717171420050520000005b003300004f4f0000005f5f5f00005141414141414141414141424849494a00000000004f4f0000505200000000005151515151515151517c515151627f00
+0000000000000000000000000000000000000000000000000000000000000000005f0000000000000000000000004b00616161625f000000005f6300505200004849434f4f4041414141414141427f00515151515151517c5151515200000000000000006f40427f005052000000000051517c515161616161616161627f0000
+000000000000000000000000000000000000000000000000000000000000000000006b00000000000000000000005b005f5f5f5f00004f4f000000005052000012005041415161616161616161627f0051515151517c5151517c515200000000000000004f60627f0060624f000000006161616162006f7f5b00005b0000006b
+000000000000000000000000000000000000000000000000000000000000004f00377b00001c00004f4f4f4f00005b00004f4f00004f40424f00004f505200004f4f606161625f5f5f5f5b00000000005151616161616161616161624f4f4f4f000000005f5f5f00005f5f5f000000003c005f5f5f006f7f5b00005b0000007b
+4f4f4f000000000000000000000000000000000000000000000000006f434f43417171717171717171727f6f707171716f70427f6f405151427f6f407c5200005f5f5f5f4446000000005b00000000007c5200006e7d5d5d4c0000005f5f5f5f0000000000000000000000000000000000004f4f0000006f7475757670414141
+757546004300000000000000000000000000000000000000000000006f635f63625f5f5f5f5f5f5f5f5f00005f5f5f5f005b534f4f507c51524f4f505152000000004f0054564f4f4f4f40414141414151526f704141414141414142000000000000000000000000000000000000000000007071727f0000007a00006f505151
+5f7e67005300000000000000000000150000000000000000000000006f7f006f5f000000000000000000000000000000005b60717161616161717161616200004141424f64665f5f5f5f6061616161615152006f606161616161515200000000000000000000000000000000000000000000000000000000000000006f606161
+015f6f005300000000000000000000000000000000000000000000006f7f006f00000000000000000000000000000000004b000000000000005f5f5b005f00007c51525f305b000100005b5f0000003751520000003c005f5f5f5052002d000000000000000000000000000000000000484b00000000000000000000005b0000
+000040716200000000000000300000000000000000000000000000006f7f016f0100006f437f00000000000000000000015b000000000000004f4f5b4f0000005151514141424849494a434f4f4f4041515200004f4f4f01001c5052000000004f4f4f4f4f4f4f01374f4f4f4f4f4f4f1c5b00000000004f00000000005b0001
+00005300000000000000000000000000000000000000000000000000004b494a0016006f537f00000000000000000000484b0000000000000049494949490000517c51517c520000000050414141515151514141414142484a40517c4141414141414141414142484a404141414141414849000000003473000000000049494a
 __sfx__
-000200000000036370234702f3701d4702a37017470273701347023370114701e3700e4701a3600c46016350084401233005420196001960019600196003f6003f6003f6003f6003f6003f6003f6003f6003f600
-0002000011070130701a0702407000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000300000d07010070160702207000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+000200002830036370234702f3701d4702a37017470273701347023370114701e3700e4701a3600c46016350084401233005420196001960019600196003f6003f6003f6003f6003f6003f6003f6003f6003f600
+0102000011070130701a0702407000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+010300000d07010070160702207000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 000200000642008420094200b420224402a4503c6503b6503b6503965036650326502d6502865024640216401d6401a64016630116300e6300b62007620056100361010600106000060000600006000060000600
 000400000f0701e070120702207017070260701b0602c060210503105027040360402b0303a030300203e02035010000000000000000000000000000000000000000000000000000000000000000000000000000
-000300000977009770097600975008740077300672005715357003470034700347003470034700347003570035700357003570035700347003470034700337003370033700337000070000700007000070000700
+000300001465012660106400d6500a63004640213001f6051d300206001d300347003470034700347003570035700357003570035700347003470034700337003370033700337000070000700007000070000700
 00030000241700e1702d1701617034170201603b160281503f1402f120281101d1101011003110001000010000100001000010000100001000010000100001000010000100001000010000100001000010000100
 00020000101101211014110161101a120201202613032140321403410000100001000010000100001000010000100001000010000100001000010000100001000010000100001000010000100001000010000100
-00030000070700a0700e0701007016070220702f0702f0602c0602c0502f0502f0402c0402c0302f0202f0102c000000000000000000000000000000000000000000000000000000000000000000000000000000
+00030000077700a7700e7701077016770227702f7702f7602c7602c7502f7502f7402c7402c7302f7202f7102c700007000070000700007000070000700007000070000700007000070000700007000070000700
 0003000005110071303f6403f6403f6303f6203f6103f6153f6003f6003f600006000060000600006000060000600006000060000600006000060000600006000060000600006000060000600006000060000600
 011000200177500605017750170523655017750160500605017750060501705076052365500605017750060501775017050177500605236550177501605006050177500605256050160523655256050177523655
-002000001d0401d0401d0301d020180401804018030180201b0301b02022040220461f0351f03016040160401d0401d0401d002130611803018030180021f061240502202016040130201d0401b0221804018040
+252000001d0401d0401d0301d020180401804018030180201b0301b02022040220461f0351f03016040160401d0401d0401d002130611803018030180021f061240502202016040130201d0401b0221804018040
 00100000070700706007050110000707007060030510f0700a0700a0600a0500a0000a0700a0600505005040030700306003000030500c0700c0601105016070160600f071050500a07005050030510a0700a060
 000400000c5501c5601057023570195702c5702157037570285703b5702c5703e560315503e540315303e530315203f520315203f520315103f510315103f510315103f510315103f50000500005000050000500
 000400002f7402b760267701d7701577015770197701c750177300170015700007000070000700007000070000700007000070000700007000070000700007000070000700007000070000700007000070000700
-00030000096450e655066550a6550d6550565511655076550c655046550965511645086350d615006050060500605006050060500605006050060500605006050060500605006050060500605006050060500605
+391400002b5502b5552755027550275550560511605076050c605046050960511605086050d605006050060500605006050060500605006050060500605006050060500605006050060500605006050060500605
 011000001f37518375273752730027300243001d300263002a3001c30019300003000030000300003000030000300003000030000300003000030000300003000030000300003000030000300003000030000300
 011000002953429554295741d540225702256018570185701856018500185701856000500165701657216562275142753427554275741f5701f5601f500135201b55135530305602454029570295602257022560
 011000200a0700a0500f0710f0500a0600a040110701105007000070001107011050070600704000000000000a0700a0500f0700f0500a0600a0401307113050000000000013070130500f0700f0500000000000
-002000002204022030220201b0112404024030270501f0202b0402202027050220202904029030290201601022040220302b0401b030240422403227040180301d0401d0301f0521f0421f0301d0211d0401d030
+092000002204022030220201b0112404024030270501f0202b0402202027050220202904029030290201601022040220302b0401b030240422403227040180301d0401d0301f0521f0421f0301d0211d0401d030
 0108002001770017753f6253b6003c6003b6003f6253160023650236553c600000003f62500000017750170001770017753f6003f6003f625000003f62500000236502365500000000003f625000000000000000
 002000200a1400a1300a1201113011120111101b1401b13018152181421813213140131401313013120131100f1400f1300f12011130111201111016142161321315013140131301312013110131101311013100
 001000202e750377502e730377302e720377202e71037710227502b750227302b7301d750247501d730247301f750277501f730277301f7202772029750307502973030730297203072029710307102971030710
 000600001877035770357703576035750357403573035720357103570000700007000070000700007000070000700007000070000700007000070000700007000070000700007000070000700007000070000700
-001800202945035710294403571029430377102942037710224503571022440274503c710274403c710274202e450357102e440357102e430377102e420377102e410244402b45035710294503c710294403c710
-0018002005570055700557005570055700000005570075700a5700a5700a570000000a570000000a5700357005570055700557000000055700557005570000000a570075700c5700c5700f570000000a57007570
-010c00103b6352e6003b625000003b61500000000003360033640336303362033610336103f6003f6150000000000000000000000000000000000000000000000000000000000000000000000000000000000000
-000c002024450307102b4503071024440307002b44037700244203a7102b4203a71024410357102b410357101d45033710244503c7101d4403771024440337001d42035700244202e7101d4102e7102441037700
+011800202943435710294303571029424377102942037710224443571022440274443c710274403c710274202e454357102e440357102e434377102e420377102e414244402b45035710294543c710294403c710
+0018002005570055500554005530055200551005570075700a5700a5700a570005000a570000000a57003570075700557005570000000557005570055700000007570055700a5700c5700f570000000a57007570
+010c0010336352e6003362500000336150000000000336002b6402b6302b6202b6102b6103f600376150000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+000c002024440307102b4403071024430307002b43037700244203a7102b4203a71024410357102b410357001d44033710244403c7101d4303771024430337001d42035700244202e7101d4102e7102441037700
 011800200c5700c5600c550000001157011560115500c5000c5700c5600f5710f56013570135600a5700a5600c5700c5600c550000000f5700f5600f550000000a5700a5600a5500f50011570115600a5700a560
-001800200c5700c5600c55000000115701156011550000000c5700c5600f5710f56013570135600f5700f5600c5700c5700c5600c5600c5500c5300c5000c5000c5000a5000a5000a50011500115000a5000a500
+011800200c5700c5600c55000000115701156011550000000c5700c5600f5710f56013570135600f5700f5600c5700c5700c5600c5600c5500c5300c5000c5000c5000a5000a5000a50011500115000a5000a500
 000c0020247712477024762247523a0103a010187523a0103501035010187523501018750370003700037000227712277222762227001f7711f7721f762247002277122772227620070027771277722776200700
 000c0020247712477024762247523a0103a010187503a01035010350101875035010187501870018700007001f7711f7701f7621f7521870000700187511b7002277122770227622275237012370123701237002
-000c0000247712477024772247722476224752247422473224722247120070000700007000070000700007002e0002e0002e0102e010350103501033011330102b0102b0102b0102b00030010300123001230012
+010c0000247712477024772247722476224752247422473224722247120070000700007000070000700007002e0002e0002e0102e010350103501033011330102b0102b0102b0102b00030010300123001230012
 000c00200c3320c3320c3220c3220c3120c3120c3120c3020c3320c3320c3220c3220c3120c3120c3120c30207332073320732207322073120731207312073020a3320a3320a3220a3220a3120a3120a3120a302
 000c00000c3300c3300c3200c3200c3100c3100c3103a0000c3300c3300c3200c3200c3100c3100c3103f0000a3300a3201333013320073300732007310113000a3300a3200a3103c0000f3300f3200f3103a000
-00040000336251a605000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005
+00040000210551f0652c00523005250051b0051b00500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005000050000500005
 000c00000c3300c3300c3300c3200c3200c3200c3100c3100c3100c31000000000000000000000000000000000000000000000000000000000000000000000000a3000a3000a3000a3000a3310a3300332103320
 001000000c3500c3400c3300c3200f3500f3400f3300f320183501834013350133401835013350163401d36022370223702236022350223402232013300133001830018300133001330016300163001d3001d300
 000c0000242752b27530275242652b26530265242552b25530255242452b24530245242352b23530235242252b22530225242152b21530215242052b20530205242052b205302053a2052e205002050020500205
@@ -1838,7 +1682,7 @@ __sfx__
 0010000016270162701f2711f2701f2701f270182711827013271132701d2711d270162711627016270162701b2711b2701b2701b270000001b200000001b2000000000000000000000000000000000000000000
 00080020245753057524545305451b565275651f5752b5751f5452b5451f5352b5351f5252b5251f5152b5151b575275751b545275451b535275351d575295751d545295451d535295351f5752b5751f5452b545
 002000200c2650c2650c2550c2550c2450c2450c2350a2310f2650f2650f2550f2550f2450f2450f2351623113265132651325513255132451324513235132351322507240162701326113250132420f2600f250
-00100000072750726507255072450f2650f2550c2750c2650c2550c2450c2350c22507275072650725507245072750726507255072450c2650c25511275112651125511245132651325516275162651625516245
+01100000072750726507255072450f2650f2550c2750c2650c2550c2450c2350c22507275072650725507245072750726507255072450c2650c25511275112651125511245132651325516275162651625516245
 000800201f5702b5701f5402b54018550245501b570275701b540275401857024570185402454018530245301b570275701b540275401d530295301d520295201f5702b5701f5402b5401f5302b5301b55027550
 00100020112751126511255112451326513255182751826518255182451d2651d2550f2651824513275162550f2750f2650f2550f2451126511255162751626516255162451b2651b255222751f2451826513235
 00100010010752f655010753f6152f6553f615010753f615010753f6152f655010752f6553f615010753f61500005000050000500005000050000500005000050000500005000050000500005000050000500005
@@ -1852,53 +1696,55 @@ __sfx__
 000300001f3302b33022530295301f3202b32022520295201f3102b31022510295101f3002b300225002950000000000000000000000000000000000000000000000000000000000000000000000000000000000
 000b00002935500300293453037030360303551330524300243050030013305243002430500300003002430024305003000030000300003000030000300003000030000300003000030000300003000030000300
 001000003c5753c5453c5353c5253c5153c51537555375453a5753a5553a5453a5353a5253a5253a5153a51535575355553554535545355353553535525355253551535515335753355533545335353352533515
-00100000355753555535545355353552535525355153551537555375353357533555335453353533525335253a5753a5453a5353a5253a5153a51533575335553354533545335353353533525335253351533515
+0110000035575355551a545185351a5251c525185151a5151c5551a5351857533555335453353533525335253a5753a5453a5353a5253a5153a51533575335553354533545335353353533525335253351533515
 001000200c0600c0300c0500c0300c0500c0300c0100c0000c0600c0300c0500c0300c0500c0300c0100f0001106011030110501103011010110000a0600a0300a0500a0300a0500a0300a0500a0300a01000000
 001000000506005030050500503005010050000706007030070500703007010000000f0600f0300f010000000c0600c0300c0500c0300c0500c0300c0500c0300c0500c0300c010000000c0600c0300c0100c000
 0010000003625246150060503615246251b61522625036150060503615116253361522625006051d6250a61537625186152e6251d615006053761537625186152e6251d61511625036150060503615246251d615
 00100020326103261032610326103161031610306102e6102a610256101b610136100f6100d6100c6100c6100c6100c6100c6100f610146101d610246102a6102e61030610316103361033610346103461034610
 00400000302453020530235332252b23530205302253020530205302253020530205302153020530205302152b2452b2052b23527225292352b2052b2252b2052b2052b2252b2052b2052b2152b2052b2052b215
+001800002c500245001f5001c50019500284002840028400284002940029400066000460000600006000000000000000000000000000000000000000000000000000024400000000000000000000000000000000
 __music__
-01 150a5644
-00 0a160c44
-00 0a160c44
-00 0a0b0c44
-00 14131244
-00 0a160c44
-00 0a160c44
-02 0a111244
+01 0a0c5644
+00 140c5444
+00 0a4c1644
+00 14521644
+00 0a190c44
+00 14190c44
+00 0a551644
+00 0a0c1644
+02 0a115644
+00 4a515744
+01 1a1c2451
+00 1a1d2444
+00 1a1c1b64
+00 1a1d1b64
+00 1a1c1f24
+00 1a1c1f24
+00 1a221e24
+02 1a202444
 00 41424344
 00 41424344
-01 18191a44
-00 18191a44
-00 1c1b1a44
-00 1d1b1a44
-00 1f211a44
-00 1f1a2144
-00 1e1a2244
-02 201a2444
-00 41424344
-00 41424344
-01 2a272944
-00 2a272944
+01 0a2a2944
+00 142a2944
 00 2f2b2944
-00 2f2b2c44
-00 2f2b2944
-00 2f2b2c44
-00 2e2d3044
-00 34312744
-02 35322744
+00 272b2c44
+00 2e302d44
+00 27343144
+02 14323544
 00 41424344
-03 3d7e4344
+00 41424344
+00 41424344
+01 3d0a4344
+00 3d147e44
 00 3d0a3e44
-01 3d0a3e44
-02 3d0a3e32
+02 3d0a3e34
 00 41424344
 00 41424344
 00 41424344
 00 41424344
 00 41424344
 00 41424344
-01 383a3c44
-02 393b3c44
+01 383a3c0a
+02 393b3c0a
+00 41494344
 
